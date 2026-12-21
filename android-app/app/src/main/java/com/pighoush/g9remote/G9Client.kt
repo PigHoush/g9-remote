@@ -130,6 +130,34 @@ class G9Client(
     suspend fun getSetting(type: String): String = get("getsetting&type=$type")
 
     /**
+     * **当前菜单快照**：`getinfo&type=curmenu`。
+     *
+     * 这是全协议里唯一能读到"当前值"的地方 —— allmenu 只列全集、没有 current 机制，
+     * 但 curmenu 的父 item 直接带 `value="当前值"`（G9 fw3.00 实测）：
+     *   `<item id="menu_item_id_recmode" enable="no" value="manual_exposure"/>`  ← 当前档位 M
+     *   `<item id="menu_item_id_sensitivity" ... value="3200"/>`                ← 当前 ISO
+     *   `<item id="menu_item_id_whitebalance" ... value="auto"/>`
+     * 注意父项 `enable="no"` 是"这条菜单不可点"，**不是值无效**，别拿它当判据。
+     *
+     * 只读、走 cam.cgi（不碰 50001 文件端口），所以**不会打断图传**。
+     * 回包约 37 KB，别每帧拉，见调用方的节流。
+     */
+    suspend fun readCurMenu(timeoutMs: Int = 8000): Map<String, String>? {
+        val raw = try {
+            get("getinfo&type=curmenu", timeoutMs)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        if (!raw.contains("<item")) return null
+        val out = LinkedHashMap<String, String>()
+        Regex("<item id=\"([^\"]+)\"[^>]*?\\bvalue=\"([^\"]*)\"").findAll(raw).forEach { m ->
+            val key = m.groupValues[1]
+            if (!out.containsKey(key)) out[key] = m.groupValues[2]
+        }
+        return out.ifEmpty { null }
+    }
+
+    /**
      * 写一项设置。**回包只说"收下了"，不代表"改了"**——相机可能吸附或直接拒绝，
      * 所以调用方必须再 [getSetting] 回读，界面只认回读值。
      */
@@ -677,6 +705,33 @@ class G9Client(
                 if (convert != null) setRequestProperty("X-CONVERT", convert)
             }
             if (conn.responseCode != 200) return@withContext null
+            conn.inputStream.use { it.readBytes() }
+        } catch (e: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * 只取文件头部若干字节（HTTP `Range`）。
+     *
+     * 用途：读照片 EXIF 的 ExposureProgram（相机自己写的曝光模式），而 EXIF 的 APP1 段就在文件最前面几 KB。
+     * 为读一个字节的档位去拉 6 MB 的原片不值得 —— `Range: bytes=0-262143` 拿 256 KB 足够，
+     * 相机侧实测回 206 Partial Content。
+     */
+    suspend fun fetchHead(url: String, bytes: Int = 262144): ByteArray? = withContext(Dispatchers.IO) {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000
+                readTimeout = 15000
+                setRequestProperty("Connection", "close")
+                setRequestProperty("User-Agent", "LUMIX Sync")
+                setRequestProperty("Range", "bytes=0-${bytes - 1}")
+                if (sessionId.isNotEmpty()) setRequestProperty("X-SESSION_ID", sessionId)
+            }
+            if (conn.responseCode !in 200..206) return@withContext null
             conn.inputStream.use { it.readBytes() }
         } catch (e: Exception) {
             null

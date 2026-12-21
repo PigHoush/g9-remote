@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
+import android.media.ExifInterface
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -130,7 +131,7 @@ class MainActivity : Activity() {
     private lateinit var actionColumn: View
     private lateinit var linkDot: TextView
     private lateinit var linkText: TextView
-    private lateinit var modeValue: TextView
+    private lateinit var modeGuessValue: TextView
     private lateinit var isoValue: TextView
     private lateinit var shutterValue: TextView
     private lateinit var apertureValue: TextView
@@ -195,7 +196,7 @@ class MainActivity : Activity() {
         dock = find(R.id.dock)
         linkDot = find(R.id.linkDot)
         linkText = find(R.id.linkText)
-        modeValue = find(R.id.modeValue)
+        modeGuessValue = find(R.id.modeGuessValue)
         isoValue = find(R.id.isoValue)
         shutterValue = find(R.id.shutterValue)
         apertureValue = find(R.id.apertureValue)
@@ -295,7 +296,7 @@ class MainActivity : Activity() {
             probeGearTypes()
             true
         }
-        // 分页：常用 5 行 ⇄ 更多 5 行。不做纵向滚动——横滑条和外层竖向滚动会抢手势。
+        // 分页：常用 ⇄ 更多。不做纵向滚动——横滑条和外层竖向滚动会抢手势。
         // 切页必须先量一遍新页的当前值，否则新页没有"哪一档现在是选中的"，看着像全空
         gearPageBtn.setOnClickListener {
             gearPage = 1 - gearPage
@@ -304,6 +305,15 @@ class MainActivity : Activity() {
                 buildGear()
             }
         }
+        // 长按「更多参数」= 主动测档位：写相邻一档快门再写回，看快门到底可不可控。
+        // 不另开按钮，是因为这动作偶尔才用一次，不该在面板上占一格。
+        gearPageBtn.setOnLongClickListener {
+            probeMode()
+            true
+        }
+        // 点画面 = 收起面板。面板盖住了大半个取景画面，点画面收起来是最直觉的"返回"，
+        // 不用非得回到右上角再点一次 ⚙
+        preview.setOnClickListener { if (panelsOpen()) closePanels() }
         find<View>(R.id.connectBtn).setOnClickListener {
             client.host = hostField.text.toString().trim().ifEmpty { G9Client.DEFAULT_HOST }
             scope.launch { connect() }
@@ -371,10 +381,45 @@ class MainActivity : Activity() {
         render()
     }
 
+    // ================================================== 面板开合
+    // 一个地方管"有没有面板开着"和"全关掉"，避免各处 toggle 逻辑走岔
+    private fun panelsOpen(): Boolean =
+        (::gearPanel.isInitialized && gearPanel.visibility == View.VISIBLE) ||
+            (::diagPanel.isInitialized && diagPanel.visibility == View.VISIBLE)
+
+    private fun closePanels() {
+        moreOpen = false
+        if (::gearPanel.isInitialized) gearPanel.visibility = View.GONE
+        if (::diagPanel.isInitialized) diagPanel.visibility = View.GONE
+        if (::fpsChip.isInitialized) fpsChip.visibility = View.GONE
+        if (::cardChip.isInitialized) cardChip.visibility = View.GONE
+    }
+
+    /**
+     * 返回键先关面板，没有再退出。
+     * 之前没接管，面板开着按返回直接把 App 退了——用户的原话是"版面没法返回"。
+     */
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (panelsOpen()) {
+            closePanels()
+            return
+        }
+        super.onBackPressed()
+    }
+
     private fun render() {
         val s = screen
         val cam = s.cam
         val active = cam?.recActive == true
+
+        // 录像档 ⇄ 拍照档，参数面板的"更多"页就该换内容（视频编码 vs 照片画幅）。
+        // 拨盘一动相机自己改 cammode，这里跟着重建一次，不用用户手动刷新
+        val recNow = cam?.mode == "rec"
+        if (recNow != gearRecMode) {
+            gearRecMode = recNow
+            if (moreOpen) runOnUiThread { scope.launch { buildGear() } }
+        }
 
         // ---- 取景：红框 + REC 秒数，只认相机自己报的数
         recFrame.visibility = if (active) View.VISIBLE else View.GONE
@@ -392,20 +437,14 @@ class MainActivity : Activity() {
         linkDot.setTextColor(getColor(dotColor))
         linkText.text = linkLabel
 
-        modeValue.text = when (cam?.mode) {
-            "rec" -> "REC"
-            "play" -> "PLAY"
-            else -> "—"
+        // 顶栏那格「档位」= P/A/S/M。相机不给读（recmode 只写不读），只能从行为推断：
+        // 快门在自动变 → A；光圈在自动变 → S；两个都在变 → P；两个都纹丝不动 → M。
+        // cammode（拍照/录像）在这台机身上恒为 rec，是个坏字段，只进日志不上界面。
+        if (cam?.mode != lastCamMode) {
+            lastCamMode = cam?.mode
+            log("机身 cammode = ${cam?.mode ?: "?"}（仅供排查，不上界面）")
         }
-        modeValue.setTextColor(
-            getColor(
-                when (cam?.mode) {
-                    "rec" -> R.color.accent
-                    "play" -> R.color.warn
-                    else -> R.color.text_tertiary
-                }
-            )
-        )
+        updateModeGuess(s.shutter, s.aperture)
 
         isoValue.text = s.iso.ifEmpty { "—" }
         shutterValue.text = s.shutter.ifEmpty { "—" }
@@ -415,13 +454,15 @@ class MainActivity : Activity() {
         battValue.text = cam?.batt?.ifEmpty { "—" } ?: "—"
         battValue.setTextColor(getColor(if (lowBatt) R.color.warn else R.color.text_primary))
 
-        // 剩余：录模式下相机报的是"还能录几秒"，其余报"还能拍几张"，各按各的单位说
-        if (cam?.mode == "rec" && cam.videoRemain.isNotEmpty()) {
-            remainValue.text = hms(cam.videoRemain)
-        } else if (cam?.remain?.isNotEmpty() == true) {
-            remainValue.text = "${cam.remain} 张"
-        } else {
-            remainValue.text = "—"
+        // 剩余：原来靠 cammode 判断"该报张数还是该报时长"，但 cammode 在这台机身上恒为 rec，
+        // 于是永远显示视频时长、拍照时看不到张数。两个都报，不猜模式。
+        val shots = cam?.remain.orEmpty()
+        val vid = cam?.videoRemain.orEmpty()
+        remainValue.text = when {
+            shots.isNotEmpty() && vid.isNotEmpty() -> "$shots 张 · ${hms(vid)}"
+            shots.isNotEmpty() -> "$shots 张"
+            vid.isNotEmpty() -> hms(vid)
+            else -> "—"
         }
 
         // ---- 次要读数（只在 ⚙ 展开时可见）
@@ -617,6 +658,9 @@ class MainActivity : Activity() {
         client.ensureLiveViewSize { log(it) }
         cam = runCatching { client.readState() }.getOrNull()
         readExposure()
+        // 档位直读：curmenu 的 recmode 项带当前值（v1.12.12 实测）。
+        // 走 cam.cgi，不碰 50001 文件端口，所以**不会**像读 EXIF 那样把推流打断。
+        runCatching { readCurMenuMode() }
         startPreview()
         update(Phase.READY, flash = "已就绪", cam = cam)
     }
@@ -671,6 +715,12 @@ class MainActivity : Activity() {
         val cost = System.currentTimeMillis() - t0
         if (cost > 1200) Log.w("G9Remote", "曝光读取偏慢 ${cost}ms，相机可能正忙")
         screen = screen.copy(iso = newIso, shutter = newSh, aperture = newAp)
+        // curmenu 回包 37 KB，别跟着 1.1 秒的曝光轮询每轮拉；3 秒一次足够跟住机身拨盘
+        val now = System.currentTimeMillis()
+        if (now - lastCurMenuMs > 3000) {
+            lastCurMenuMs = now
+            runCatching { readCurMenuMode() }
+        }
         render()
     }
 
@@ -693,6 +743,235 @@ class MainActivity : Activity() {
     private lateinit var gearRows: LinearLayout
     private var gearBusy = false
 
+    // ================================================== 档位推断（P/A/S/M）
+    // 相机没有"读当前曝光模式"的接口：recmode 只能写（getsetting → err_critical），
+    // cammode 只报拍照/录像而且这台机身上恒为 rec。所以只能看行为：
+    //   快门自己在变  → 快门是自动的 → A（光圈优先）
+    //   光圈自己在变  → 光圈是自动的 → S（快门优先）
+    //   两个都在变    → P
+    //   两个都不动    → M
+    // 窗口 = 最近 12 次轮询（约 12 秒）。刚启动 5 秒内不下结论，显示「—」。
+    private val modeWin = ArrayDeque<Pair<String, String>>()
+    /** 从"谁在自动变"推出来的档位。只能推出 A / S / P —— 推不出 M（静止场景下 A 也会一动不动）。 */
+    private var modeFromBehavior = ""
+    /** 照片 EXIF 的 ExposureProgram 换算出来的档位。这是相机自己写的真值，只是滞后到"最近一次拍摄"。 */
+    private var modeFromExif = ""
+    /**
+     * `getinfo&type=curmenu` 里 `menu_item_id_recmode` 的 value 换算出来的档位。
+     * **这是实时真值**：只读 cam.cgi、不碰文件端口、不断流、不用拍照（v1.12.12 实测）。
+     */
+    private var modeFromCurMenu = ""
+    /** curmenu 的整份当前值快照（recmode/sensitivity/whitebalance/quality… 45 项），留给面板高亮用 */
+    private var curMenu: Map<String, String> = emptyMap()
+    private var lastCurMenuMs = 0L
+    private var modeProbing = false
+
+    private fun updateModeGuess(shutter: String, aperture: String) {
+        if (!::modeGuessValue.isInitialized) return
+        val unusable = shutter.isEmpty() || aperture.isEmpty() ||
+            shutter == "—" || aperture == "—" || recording || screen.cam?.recActive == true
+        if (unusable) {
+            modeWin.clear()
+            modeFromBehavior = ""
+            showMode()
+            return
+        }
+        modeWin.addLast(shutter to aperture)
+        while (modeWin.size > 12) modeWin.removeFirst()
+        if (modeWin.size >= 5) {
+            // 用户自己在 App 里改快门/光圈也会造成"变化"，所以写入成功时清窗口（见 applyGear）
+            val shVar = modeWin.map { it.first }.toSet().size > 1
+            val apVar = modeWin.map { it.second }.toSet().size > 1
+            // 只认"某一项自己在变"这一种硬信号。两个都不变时**不下结论**：
+            // M 档本身就不变，但 A 档在静物 + 恒定灯光下也不变 —— 这条路推不出 M。
+            val guess = when {
+                shVar && apVar -> "P"
+                shVar -> "A"
+                apVar -> "S"
+                else -> ""
+            }
+            if (guess.isNotEmpty() && guess != modeFromBehavior) {
+                modeFromBehavior = guess
+                log("档位观察 → $guess（快门${if (shVar) "在变" else "固定"} / 光圈${if (apVar) "在变" else "固定"}）")
+            }
+        }
+        showMode()
+    }
+
+    /** 显示优先级：主动探测（刚测过，最可信）> curmenu 直读（实时真值）> 拍摄 EXIF（真值但滞后）> 行为观察 > 「—」 */
+    private fun showMode() {
+        if (!::modeGuessValue.isInitialized) return
+        val shown = when {
+            modeProbing -> "…"
+            modeFromCurMenu.isNotEmpty() -> modeFromCurMenu
+            modeFromExif.isNotEmpty() -> modeFromExif
+            modeFromBehavior.isNotEmpty() -> modeFromBehavior
+            else -> ""
+        }
+        modeGuessValue.text = shown.ifEmpty { "—" }
+        modeGuessValue.setTextColor(
+            getColor(if (shown.isEmpty()) R.color.text_tertiary else R.color.text_primary)
+        )
+    }
+
+    /** recmode 的 value → 顶栏那个字母。不认识的档（新固件加档）就留空，宁可不显示也不猜。 */
+    private fun modeLetter(v: String): String = when (v.trim().lowercase()) {
+        "program_ae" -> "P"
+        "aperture_ae" -> "A"
+        "shutter_ae" -> "S"
+        "manual_exposure" -> "M"
+        "ia" -> "iA"
+        "creative_movie" -> "V"
+        "creative_ctrl" -> "C"
+        "c1" -> "C1"
+        "c2" -> "C2"
+        "c3" -> "C3"
+        else -> ""
+    }
+
+    /**
+     * 从 `getinfo&type=curmenu` 读**实时档位**。
+     *
+     * 之前判定"recmode 只写不读"是查错了地方：`getsetting&type=recmode` 确实 err_critical，
+     * 但 curmenu 的父 item 直接带 `value="manual_exposure"`（= M）。
+     * 顺带把整份当前值快照存进 [curMenu]，以后面板高亮当前值不用再一遍遍 getsetting。
+     */
+    private suspend fun readCurMenuMode(): Boolean {
+        val m = runCatching { client.readCurMenu() }.getOrNull() ?: return false
+        curMenu = m
+        val raw = m["menu_item_id_recmode"].orEmpty()
+        val letter = modeLetter(raw)
+        if (letter.isNotEmpty()) {
+            if (letter != modeFromCurMenu) log("档位 curmenu → $letter（recmode=$raw）")
+            modeFromCurMenu = letter
+        }
+        showMode()
+        return letter.isNotEmpty()
+    }
+
+    /**
+     * 从**最近一张照片的 EXIF** 读档位。这是相机自己写进文件的 ExposureProgram：
+     * 1 = 手动(M)、2 = 程序(P)、3 = 光圈优先(A)、4 = 快门优先(S)。
+     *
+     * 为什么不用它做实时：EXIF 只在按过快门之后才有，是"最近一次拍摄时"的档位。
+     * 但它比任何推断都硬 —— 相机没给读接口，这是唯一一条能拿到真值的路。
+     * 只取文件头 256 KB（EXIF 的 APP1 段在最前面），不为了一字节档位去拉 6 MB 原片。
+     */
+    private suspend fun readModeFromLatestPhoto() {
+        val page = runCatching { client.browse(200) }.getOrNull() ?: return
+        // 列表是按拍摄先后升序给的，第一项是最旧的（实测第一条是 115-1600，最新那张在末尾）。
+        // 所以按标题里的「目录号-序号」取最大，而不是取 firstOrNull。
+        fun key(t: String): Int {
+            val dir = t.substringBefore('-').toIntOrNull() ?: 0
+            val num = t.substringAfter('-', "0").substringBefore('.').toIntOrNull() ?: 0
+            return dir * 100000 + num
+        }
+        val item = page.items
+            .filter { it.originalUrl?.endsWith(".JPG", true) == true }
+            .maxByOrNull { key(it.title) } ?: return
+        val head = runCatching { client.fetchHead(item.originalUrl!!) }.getOrNull() ?: return
+        val ep = runCatching {
+            ExifInterface(java.io.ByteArrayInputStream(head))
+                .getAttributeInt(ExifInterface.TAG_EXPOSURE_PROGRAM, -1)
+        }.getOrNull() ?: -1
+        val m = when (ep) {
+            1 -> "M"
+            2 -> "P"
+            3 -> "A"
+            4 -> "S"
+            else -> ""
+        }
+        if (m.isEmpty()) return
+        if (m != modeFromExif) {
+            modeFromExif = m
+            log("档位 EXIF（${item.title}）→ $m（ExposureProgram=$ep）")
+        }
+        showMode()
+    }
+
+    /**
+     * 主动测档位（长按「更多参数」键）。
+     *
+     * 相机不给读模式，但**快门可不可控**是硬判据，能直接试出来：
+     *   M 档：写相邻一档 → 回读就是新值，而且光圈不动
+     *   S 档：写相邻一档 → 回读是新值，但相机会动光圈保曝光
+     *   A / P 档：快门由相机算 → 写进去被忽略，回读仍是原值
+     * 全程只碰快门一个参数，探完立刻写回原值；录像中 / 正在写参数时拒绝执行。
+     * A 与 P 分不开（光圈 fnumber 读不出也写不进），这种情况如实报「A 或 P」。
+     */
+    private fun probeMode() {
+        if (modeProbing) return
+        if (gearBusy || recording || screen.cam?.recActive == true) {
+            update(flash = "正在录制/写入，先别测档位", flashError = true)
+            return
+        }
+        scope.launch {
+            modeProbing = true
+            showMode()
+            try {
+                val curSh = attrField(
+                    runCatching { client.getSetting("shtrspeed") }.getOrNull().orEmpty(),
+                    "shtrspeed", "value"
+                )
+                if (curSh.isEmpty()) {
+                    update(flash = "测档位：读不到快门，放弃", flashError = true)
+                    return@launch
+                }
+                val opts = gearOptions("shtrspeed").map { it.second }
+                val idx = opts.indexOf(curSh)
+                val alt = opts.getOrNull(idx + 1) ?: opts.firstOrNull { it != curSh }
+                if (alt == null) {
+                    update(flash = "测档位：快门只有一档，没法测", flashError = true)
+                    return@launch
+                }
+                val apBefore = attrField(
+                    runCatching { client.getSetting("focal") }.getOrNull().orEmpty(), "focal", "value"
+                )
+                runCatching { client.setSetting("shtrspeed", alt) }
+                delay(500)
+                val afterSh = attrField(
+                    runCatching { client.getSetting("shtrspeed") }.getOrNull().orEmpty(),
+                    "shtrspeed", "value"
+                )
+                val apAfter = attrField(
+                    runCatching { client.getSetting("focal") }.getOrNull().orEmpty(), "focal", "value"
+                )
+                // 不管测出什么，先把快门写回原值
+                runCatching { client.setSetting("shtrspeed", curSh) }
+                delay(500)
+                val back = attrField(
+                    runCatching { client.getSetting("shtrspeed") }.getOrNull().orEmpty(),
+                    "shtrspeed", "value"
+                )
+                val moved = afterSh == alt
+                val verdict = when {
+                    moved && apAfter.isNotEmpty() && apBefore.isNotEmpty() && apAfter != apBefore -> "S"
+                    moved -> "M"
+                    else -> ""
+                }
+                log(
+                    "测档位：写 ${Apex.shutter(alt)} → 回读 ${Apex.shutter(afterSh)}" +
+                        "｜光圈 $apBefore→$apAfter｜写回 ${Apex.shutter(back)}"
+                )
+                if (verdict.isNotEmpty()) {
+                    // 探测只是 curmenu 之外的另一条旁证；写进同一个槽位，让下一次 curmenu 自动校准
+                    modeFromCurMenu = verdict
+                    update(flash = "档位 = $verdict（快门可控）")
+                } else {
+                    // 快门写不动 = 相机在自动算快门 → A 或 P。光圈是不是也在自动，靠行为观察补
+                    update(flash = "快门由相机自动 → A 或 P${if (modeFromBehavior.isNotEmpty()) "（观察：$modeFromBehavior）" else ""}")
+                }
+                if (back.isNotEmpty() && back != curSh) {
+                    update(flash = "注意：快门没写回原值，现在停在 ${Apex.shutter(back)}", flashError = true)
+                }
+                refreshGearValues()
+            } finally {
+                modeProbing = false
+                showMode()
+            }
+        }
+    }
+
     /** 当前行的值（全部是回读值），键 = cmd_type */
     private val gearValues = HashMap<String, String>()
     /** 只读项：EV（相机不接受写入） */
@@ -700,12 +979,32 @@ class MainActivity : Activity() {
     /** 0 = 常用页，1 = 更多页。不做纵向滚动：横滑条和外层竖向滚动会抢手势 */
     private var gearPage = 0
 
-    /** 常用页：拍摄时最常动的五项 */
-    private val gearPage0 = listOf("iso", "shtrspeed", "whitebalance", "focusmode", "lightmetering")
-    /** 更多页：一次设定好就不常改的五项 */
-    private val gearPage1 = listOf("afmode", "drivemode", "aspectratio", "colormode", "quality")
+    /**
+     * 常用页：拍摄时最常动的四项。
+     * **对焦（focusmode）故意不放**：G9 的对焦模式由机身拨杆压着，`setsetting` 回 ok 但回读
+     * 仍是原值（实测写 afc → 读回 afs），放上来就是一颗按了没反应的键。
+     */
+    private val gearPage0 = listOf("iso", "shtrspeed", "whitebalance", "lightmetering")
+    /**
+     * 更多页（拍照档）。
+     * **驱动（drivemode）同样不放**：单张/连拍/自拍由机身拨杆决定，远程写不动，
+     * 放上来只会是一颗按了没反应的键。对焦（focusmode）同因被删。
+     */
+    private val gearPagePhoto = listOf("afmode", "aspectratio", "colormode", "quality")
+    /**
+     * 更多页（录像档）：画幅和照片格式换成视频编码两项。
+     * 录像档下视频画幅由 `videoquality` 决定，`aspectratio` 在那儿基本没用；
+     * 而 `quality` 是照片格式，录像时要看的显然是 `videoformat` + `videoquality`。
+     */
+    private val gearPageRec = listOf("afmode", "colormode", "videoformat", "videoquality")
 
-    private fun gearTypes(): List<String> = if (gearPage == 0) gearPage0 else gearPage1
+    /** 相机当前在录像档还是拍照档，由 `getstate` 的 `cammode` 决定，不自己猜 */
+    private var gearRecMode = false
+    /** 上一次读到的 cammode，只在变化时打一行日志，不刷屏 */
+    private var lastCamMode: String? = null
+
+    private fun gearTypes(): List<String> =
+        if (gearPage == 0) gearPage0 else if (gearRecMode) gearPageRec else gearPagePhoto
 
     private fun gearTitle(type: String): String = when (type) {
         "iso" -> "ISO"
@@ -718,6 +1017,8 @@ class MainActivity : Activity() {
         "aspectratio" -> "画幅"
         "colormode" -> "照片风格"
         "quality" -> "画质"
+        "videoformat" -> "视频格式"
+        "videoquality" -> "视频画质"
         else -> type
     }
 
@@ -753,6 +1054,26 @@ class MainActivity : Activity() {
             "raw_standard" -> "RAW+标准"; "raw" -> "RAW"
             "mpo_fine" -> "MPO精细"; "mpo_standard" -> "MPO标准"; else -> v
         }
+        "videoformat" -> when (v) {
+            "avchd" -> "AVCHD"; "mp4" -> "MP4"; "mp4hevc" -> "MP4 HEVC"; "mov" -> "MOV"; else -> v
+        }
+        // 相机的编码长这样：`mov_50p_100mbps` / `avchd_60i_17mbps` / `mp4hevc_24p_72mbps_4k_10bit`。
+        // 三个坑都在这一行里：
+        //   ① 隔行是 `i` 不是 `p`（AVCHD 的 60i/50i）；
+        //   ② 4K 档尾巴还挂着 `_4k` / `_4k_10bit`；
+        //   ③ allmenu 把所有容器的档**全列在一起**，只显示帧率+码率会出现两颗一模一样的
+        //      `50p 28M`（mov 一颗 mp4 一颗），用户根本分不出点哪个 → 所以必须带容器名。
+        "videoquality" -> Regex("^([a-z0-9]+)_(\\d+)([pi])_(\\d+)mbps(?:_(.+))?$").find(v)
+            ?.let { m ->
+                val container = when (m.groupValues[1]) {
+                    "mov" -> "MOV"; "mp4" -> "MP4"; "mp4hevc" -> "HEVC"
+                    "avchd" -> "AVCHD"; else -> m.groupValues[1].uppercase()
+                }
+                val tail = m.groupValues[5].takeIf { it.isNotEmpty() }
+                    ?.split("_")?.joinToString(" ") { if (it == "4k") "4K" else it }
+                    ?.let { " $it" } ?: ""
+                "$container ${m.groupValues[2]}${m.groupValues[3]} ${m.groupValues[4]}M$tail"
+            } ?: v
         "iso" -> isoLabel(v)
         "shtrspeed" -> Apex.shutter(v).ifEmpty { v }
         "whitebalance" -> wbLabel(v)
@@ -785,6 +1106,16 @@ class MainActivity : Activity() {
         when (type) {
             "iso", "shtrspeed" -> {
                 ordered += learned
+            }
+            "videoquality" -> {
+                // 视频画质强依赖容器：当前是 MOV 就只列 mov_* 的档，别让人去点 AVCHD 的档被拒。
+                // allmenu 把四种容器的档全列在一起，不过滤的话这一行 90% 是点不动的。
+                val fmt = gearValues["videoformat"].orEmpty()
+                fun mine(xs: List<String>) =
+                    if (fmt.isEmpty()) xs else xs.filter { it.startsWith("${fmt}_") }
+                val fromMenu = mine(menuOrder(type))
+                ordered += (if (fromMenu.isNotEmpty()) fromMenu else menuOrder(type))
+                ordered += mine(learned)
             }
             else -> {
                 ordered += menuOrder(type)
@@ -822,6 +1153,8 @@ class MainActivity : Activity() {
     }
 
     private suspend fun refreshGearValues() {
+        // 先对齐模式：更多页的内容取决于相机在录像档还是拍照档
+        gearRecMode = screen.cam?.mode == "rec"
         // 只读**当前页**的项：两页各 5 项，一起读就是每秒 10 个请求，拨盘时太重
         for (t in gearTypes()) {
             val v = attrField(runCatching { client.getSetting(t) }.getOrNull().orEmpty(), t, "value")
@@ -1029,6 +1362,8 @@ class MainActivity : Activity() {
     }
 
     private fun applyGear(type: String, value: String, title: String, label: String) {
+        // 我们自己改快门/光圈，会让"快门/光圈在变"这个判据失真，所以先清掉档位推断窗口
+        if (type == "shtrspeed" || type == "fnumber" || type == "iso") modeWin.clear()
         scope.launch {
             gearBusy = true
             buildGear()
@@ -1132,6 +1467,11 @@ class MainActivity : Activity() {
         if (ok) {
             log("快门已发：capture ok（落盘去相册页核对）")
             update(Phase.READY, flash = "快门已发 · 本机已按 $shots 次", shots = shots, cam = cam)
+            // 照片落盘后从 EXIF 回读档位 —— 这是相机自己写的真值。等 2 秒是为了避开"还没写完就列目录"，
+            // 读到上一张会让档位停在旧值上。读完必须重开推流：访问文件端口会让相机停掉推流。
+            delay(2000)
+            runCatching { readModeFromLatestPhoto() }
+            startPreview(force = true)
         } else {
             log("⚠ 快门失败：${reply.take(80)}")
             update(

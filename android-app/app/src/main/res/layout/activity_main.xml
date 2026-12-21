@@ -119,6 +119,9 @@
             android:background="@color/stroke" />
 
         <!-- 读数：标签在上、值在下（UPPERCASE 小标 + 大数字），一眼扫过去不认错 -->
+        <!-- 「档位」= P/A/S/M。相机不给读（recmode 只写不读，getsetting 回 err_critical），
+             这一格是**从行为推断**的：快门在自动变→A，光圈在自动变→S，两者都变→P，都不变→M。
+             不标成"模式"，免得和 cammode（拍照/录像）那个坏字段混在一起。 -->
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -129,10 +132,10 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:letterSpacing="0.14"
-                android:shadowColor="#B3000000" android:shadowDy="1" android:shadowRadius="5" android:text="模式" android:textColor="@color/text_secondary" android:textSize="10sp" />
+                android:shadowColor="#B3000000" android:shadowDy="1" android:shadowRadius="5" android:text="档位" android:textColor="@color/text_secondary" android:textSize="10sp" />
 
             <TextView
-                android:id="@+id/modeValue"
+                android:id="@+id/modeGuessValue"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-medium"

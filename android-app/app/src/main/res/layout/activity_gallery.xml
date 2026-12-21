@@ -1,16 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  相册页：与监看分开的一屏。
-  结构：顶栏（返回 / 标题 / 刷新）→ 缩略图网格 → 底栏（状态 / 全选 / 下载所选）
+  相册页（v1.8.0 网格 + 格内状态）。
+  横屏下空间是"宽而矮"：纵向只有 ~390dp，行式列表一屏只能放 4 个、右边大片空白，
+  所以主视图必须是网格（一屏 20 格）。行式才装得下的那些东西
+  （传到哪了 / 失败原因 / 重试 / 是否已存）压到**格子里**：底部进度细线 + 角标。
+
+  结构：顶栏（返回 / 标题 / 汇总 / 全部下载 / 取消 / 刷新）→ 全局进度 → 网格 → 底栏（状态 / 下载所选）
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg"
     android:orientation="vertical"
-    android:paddingHorizontal="18dp"
-    android:paddingTop="14dp"
-    android:paddingBottom="14dp">
+    android:paddingHorizontal="14dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="10dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -21,56 +25,113 @@
         <TextView
             android:id="@+id/galleryBack"
             android:layout_width="wrap_content"
-            android:layout_height="40dp"
+            android:layout_height="36dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
-            android:paddingHorizontal="18dp"
+            android:paddingHorizontal="16dp"
             android:text="返回监看"
             android:textColor="@color/text_primary"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/galleryTitle"
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="24dp"
-            android:layout_weight="1"
+            android:layout_marginStart="18dp"
             android:text="卡上文件"
             android:textColor="@color/text_primary"
-            android:textSize="17sp"
+            android:textSize="15sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/gallerySummary"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="14dp"
+            android:layout_weight="1"
+            android:text=""
+            android:textColor="@color/text_tertiary"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/galleryCols"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginStart="10dp"
+            android:background="@drawable/bg_pill"
+            android:gravity="center"
+            android:paddingHorizontal="14dp"
+            android:text="8 列"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/galleryDownloadAll"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_pill"
+            android:gravity="center"
+            android:paddingHorizontal="14dp"
+            android:text="全部下载"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/galleryCancel"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_pill"
+            android:gravity="center"
+            android:paddingHorizontal="14dp"
+            android:text="取消"
+            android:textColor="@color/warn"
+            android:textSize="12sp"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/galleryRefresh"
             android:layout_width="wrap_content"
-            android:layout_height="40dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="8dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
-            android:paddingHorizontal="18dp"
+            android:paddingHorizontal="14dp"
             android:text="刷新"
             android:textColor="@color/text_primary"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
     </LinearLayout>
+
+    <ProgressBar
+        android:id="@+id/galleryTotalBar"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="3dp"
+        android:layout_marginTop="6dp"
+        android:max="1000"
+        android:progress="0"
+        android:progressDrawable="@drawable/bar_progress"
+        android:visibility="gone" />
 
     <GridView
         android:id="@+id/galleryGrid"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="6dp"
         android:layout_weight="1"
-        android:horizontalSpacing="4dp"
-        android:numColumns="4"
-        android:verticalSpacing="4dp" />
+        android:horizontalSpacing="3dp"
+        android:numColumns="8"
+        android:verticalSpacing="3dp" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="6dp"
         android:background="@drawable/bg_dock"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="18dp"
-        android:paddingVertical="10dp">
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="8dp">
 
         <TextView
             android:id="@+id/galleryStatus"
@@ -79,18 +140,18 @@
             android:layout_weight="1"
             android:text="读取卡上文件…"
             android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/galleryDownload"
             android:layout_width="wrap_content"
-            android:layout_height="44dp"
+            android:layout_height="38dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
-            android:paddingHorizontal="22dp"
+            android:paddingHorizontal="20dp"
             android:text="下载所选"
             android:textColor="@color/text_primary"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

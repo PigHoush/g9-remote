@@ -9,7 +9,8 @@
     · 栏收起时仍保留：录像红框、左上 REC 秒数、异常遮罩、回执
 
   四条铁律：
-    1. 录像和停止是两个独立键，位置固定，永不合并——同一个键既开又停，手一滑就把正在录的停了
+    1. 录像键一键两态（红点 = 开始 / 白方块 = 停止），位置固定绝不挪动。
+       防误触靠三件事：图标语义明确、isEnabled 只在该能用时 true、点击只认手指——不靠多加一颗键
     2. 单击画面只做一件事：收起/展开界面栏。全屏常亮，不做第二套"全屏模式"
     3. 正常操作不常驻文字；异常用整块遮罩讲「现在怎么了 + 你该怎么办」
     4. 画面按相机比例放大到最大（高度吃满），绝不裁切、绝不拉伸；⚙ 里另有「铺满」可选
@@ -294,65 +295,60 @@
         android:paddingTop="28dp"
         android:paddingBottom="12dp">
 
-        <ImageView
-            android:id="@+id/galleryBtn"
-            android:layout_width="50dp"
-            android:layout_height="50dp"
-            android:background="@drawable/bg_circle"
-            android:contentDescription="卡上文件"
-            android:padding="14dp"
-            android:src="@drawable/ic_gallery" />
-
         <TextView
             android:id="@+id/afBtn"
             android:layout_width="wrap_content"
             android:layout_height="44dp"
-            android:layout_marginStart="12dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
             android:paddingHorizontal="20dp"
             android:text="AF"
             android:textColor="@color/text_primary"
             android:textSize="13sp" />
+    </LinearLayout>
 
-        <Space
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
+    <!-- ================= 右侧竖排操作列：相册 / 录像（再点即停）/ 拍照 =================
+         三项拍摄操作统一收到右手边一列（横屏右手握持时拇指够得到）：
+           上 相册 → 中 录像（录制中变白色方块，再点一下就是停）→ 下 拍照（最常用放最低）
+         **一排三等大圆、同一中轴**：全部 56dp、间距 14dp、容器 center_horizontal。
+         拍照不靠"更大"抢戏，靠白色细环（bg_shutter）与其他两颗区分层级。 -->
+    <LinearLayout
+        android:id="@+id/actionColumn"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="end|bottom"
+        android:layout_marginEnd="14dp"
+        android:layout_marginBottom="72dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
 
-        <FrameLayout
-            android:id="@+id/shutterBtn"
-            android:layout_width="74dp"
-            android:layout_height="74dp"
-            android:background="@drawable/bg_shutter" />
+        <ImageView
+            android:id="@+id/galleryBtn"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:background="@drawable/bg_circle"
+            android:contentDescription="卡上文件"
+            android:padding="15dp"
+            android:src="@drawable/ic_gallery" />
 
-        <Space
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
-
-        <!-- 录像：只在没录时可点 -->
+        <!-- 录像 / 停止 同一个键：没录时红点=开始，录中白方块=停止 -->
         <ImageView
             android:id="@+id/recBtn"
-            android:layout_width="50dp"
-            android:layout_height="50dp"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginTop="14dp"
             android:background="@drawable/bg_circle_red"
             android:contentDescription="开始录像"
-            android:padding="14dp"
+            android:padding="15dp"
             android:src="@drawable/ic_rec" />
 
-        <!-- 停止：只在录中时可点。和录像键分开，手滑不会把正在录的停掉 -->
-        <TextView
-            android:id="@+id/stopBtn"
-            android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:layout_marginStart="12dp"
-            android:background="@drawable/bg_pill"
-            android:gravity="center"
-            android:paddingHorizontal="20dp"
-            android:text="停止"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
+        <!-- 拍照（按住 = B 门） -->
+        <FrameLayout
+            android:id="@+id/shutterBtn"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_shutter" />
     </LinearLayout>
 
     <!-- 提示条：录像是「在别处结束的」才出现，直到点「知道了」或下次开录 -->

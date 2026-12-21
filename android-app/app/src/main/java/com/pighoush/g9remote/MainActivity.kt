@@ -103,6 +103,8 @@ class MainActivity : Activity() {
     private var recMiss = 0
     /** 上一拍相机自报是否在录：用来抓"在别处被停掉" */
     private var lastRecActive = false
+    /** 本机点停止的时刻（0 = 没停过）。轮询抓"别处停的"时要跳过自己刚停的这几秒 */
+    private var selfStoppedAt = 0L
     /**
      * 界面栏（顶栏 + 底栏）是否展开展示。
      * 画面永远吃满整屏，栏是浮在画面上的半透明薄层；单击画面就在这两个状态间切。
@@ -121,6 +123,7 @@ class MainActivity : Activity() {
     private lateinit var stage: View
     private lateinit var topBar: View
     private lateinit var dock: View
+    private lateinit var actionColumn: View
     private lateinit var linkDot: TextView
     private lateinit var linkText: TextView
     private lateinit var modeValue: TextView
@@ -142,8 +145,7 @@ class MainActivity : Activity() {
     private lateinit var diagPanel: View
     private lateinit var hostField: EditText
     private lateinit var shutterBtn: View
-    private lateinit var recBtn: View
-    private lateinit var stopBtn: TextView
+    private lateinit var recBtn: ImageView
     private lateinit var afBtn: View
     private lateinit var galleryBtn: View
     private lateinit var logPanel: ScrollView
@@ -204,9 +206,9 @@ class MainActivity : Activity() {
         hostField = find(R.id.hostField)
         shutterBtn = find(R.id.shutterBtn)
         recBtn = find(R.id.recBtn)
-        stopBtn = find(R.id.stopBtn)
         afBtn = find(R.id.afBtn)
         galleryBtn = find(R.id.galleryBtn)
+        actionColumn = find(R.id.actionColumn)
         logPanel = find(R.id.logPanel)
         logView = find(R.id.logView)
 
@@ -241,12 +243,12 @@ class MainActivity : Activity() {
             }
         }
 
-        // 录像与停止：两个键，各管一件事
-        recBtn.setOnClickListener { startRecording() }
-        stopBtn.setOnClickListener { v ->
-            // 只认真手指：textView.performClick()、无障碍服务、键盘产生的点击 detail==0，一律忽略。
-            // 停止录像必须是一次有意识的动作。
-            if (v.isEnabled) stopRecording()
+        // 录像键一键两态：没在录 → 开始；正在录（本机发的或相机自报的）→ 停止。
+        // 防误触靠三件事：图标明确（红点 / 白方块）、isEnabled 只在真能用时为 true、
+        // 点击只认手指（performClick / 无障碍 / 键盘产生的点击 detail==0 一律不理）。
+        recBtn.setOnClickListener { v ->
+            if (!v.isEnabled) return@setOnClickListener
+            if (recording || screen.cam?.recActive == true) stopRecording() else startRecording()
         }
         afBtn.setOnClickListener { oneShotFocus() }
         galleryBtn.setOnClickListener { openGallery() }
@@ -413,16 +415,15 @@ class MainActivity : Activity() {
         // 录像中不开相册：进 play 会把录像断掉
         galleryBtn.alpha = if (ready && !recording && !active) 1f else 0.3f
 
-        // 录像可点：接好了、且现在没在录；停止可点：正在录（本机发的或相机自报的）
-        val recEnabled = ready && !recording && !active
-        val stopEnabled = recording || active
+        // 录像键一键两态：接好了就能点（在录时点它 = 停）。图标与底色跟着状态走，
+        // 扫一眼就知道现在按下去是「开始」还是「停止」。
+        val recActiveNow = recording || active
+        val recEnabled = ready
         recBtn.alpha = if (recEnabled) 1f else 0.25f
         recBtn.isEnabled = recEnabled
-        stopBtn.alpha = if (stopEnabled) 1f else 0.3f
-        stopBtn.isEnabled = stopEnabled
-        stopBtn.setTextColor(getColor(if (stopEnabled) R.color.text_primary else R.color.text_tertiary))
-        // 录中把停止键点亮成红底白字，扫一眼就知道按哪个收
-        stopBtn.setBackgroundResource(if (stopEnabled) R.drawable.bg_pill_red else R.drawable.bg_pill)
+        recBtn.setBackgroundResource(if (recActiveNow) R.drawable.bg_circle else R.drawable.bg_circle_red)
+        recBtn.setImageResource(if (recActiveNow) R.drawable.ic_stop else R.drawable.ic_rec)
+        recBtn.contentDescription = if (recActiveNow) "停止录像" else "开始录像"
 
         // ---- 遮罩：异常才盖，且必须说"怎么办"
         val derived = when {
@@ -486,7 +487,10 @@ class MainActivity : Activity() {
 
                 // 相机在别处停了录像：上一拍还在报进度、这一拍没了，而本机没点停止。
                 // 原因相机只通过 GENA 事件说（G9 未测），这里不猜原因，只如实说"在别处停了"。
-                if (lastRecActive && !cam.recActive && !recording) {
+                // 但**自己刚停的 5 秒内不算数**：轮询可能在本机复位 lastRecActive 之前又读到一次
+                // recActive=true，下一拍回落就误判成"别处停的"（实测必现）。
+                val justSelfStopped = System.currentTimeMillis() - selfStoppedAt < 5000
+                if (lastRecActive && !cam.recActive && !recording && !justSelfStopped) {
                     notice("录像已结束", "不是在这台手机上停的：机身按键、卡满、卡太慢或过热都可能。到机身上确认一下。")
                 }
                 lastRecActive = cam.recActive
@@ -752,6 +756,7 @@ class MainActivity : Activity() {
     /** 停止录像。只从按钮进来，且按钮只认真实触摸 */
     private fun stopRecording() {
         if (!canOperate()) return
+        selfStoppedAt = System.currentTimeMillis()   // 刚自己停的：5 秒内不判"别处停的"
         scope.launch {
             val r = client.recStop().trim()
             val ok = r.contains("<result>ok</result>")
@@ -855,6 +860,8 @@ class MainActivity : Activity() {
         val dur = 190L
         slide(topBar, up = true, dur = dur)
         slide(dock, up = false, dur = dur)
+        // 右侧操作列跟着底栏一起让位：画面要能整块空出来
+        slide(actionColumn, up = false, dur = dur)
         // REC 标签跟着顶栏一起让位，不然录像时顶栏一展开就把秒数压住了
         recTag.animate()
             .translationY(if (chromeOn) topBar.height.toFloat() else 0f)

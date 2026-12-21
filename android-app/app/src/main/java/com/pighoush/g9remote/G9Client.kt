@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -655,6 +657,7 @@ class G9Client(
                     dest.outputStream().use { out ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val n = input.read(buf)
                             if (n <= 0) break
                             out.write(buf, 0, n)
@@ -723,6 +726,8 @@ class G9Client(
                     FileOutputStream(dest, written > 0).use { out ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
+                            // 每个 chunk 检查一次取消：不然用户点「取消」后要等 readTimeout(15s) 才停
+                            currentCoroutineContext().ensureActive()
                             val n = input.read(buf)
                             if (n <= 0) break
                             out.write(buf, 0, n)

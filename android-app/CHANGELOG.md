@@ -258,3 +258,75 @@ APK 1,371,051 字节 / versionCode 8。
 ### 踩坑记录
 - **备份文件不能放在 `res/` 下**：`activity_main.xml.bak-...` 会让 `mergeDebugResources` 报
   `The file name must end with .xml` 直接失败。备份统一挪到仓库根 `_backup/`（不入库）。
+
+## v1.5.0（2026-12-21，沉浸式重排：画面是主体，界面是浮层）
+
+诉求原话：「把整一个监视画面都压成太小了……界面栏都可以做成透明的，把相机的画面按比例最大拓展，不想看就点一下缩回去」。
+
+### 布局改动
+- `root` 下直接 `stage`（`match_parent`）承画面，`preview` 默认 `fitCenter`：保相机比例、高度吃满整屏。
+  曾试 `centerCrop` 裁切填满，被否（「比例跟相机就不一样了」），改为面板里「完整 / 铺满」一键切换，默认完整。
+- `topBar` 用 `scrim_top` 渐变、`dock` 用 `scrim_bottom` 渐变，浮在画面上；`noticeBar` / `diagPanel` / `mask` / `flashBar` 全是浮层。
+- 单击画面 = 收起/展开界面栏（替代原双击全屏），`toggleChrome()` 做 alpha + translationY 190 ms，收起后 `GONE` 防挡点击。
+
+### 顺带修掉的两个真 bug
+- **红框跑到黑边上**：`recFrame` 原先是 `stage` 的 `match_parent`，4:3 画面只占屏宽 61%，红框画在了左右黑边外。
+  新增 `stageRect(imgW, imgH)` 按 `scaleType` 反算画面真实矩形，`layoutStageOverlays()` 把红框贴到该矩形、`recTag` 按 `topBar.height` 让位；图传尺寸一变（`onJpeg` 里比对 `frameW/frameH`）自动重贴。
+- **一次报错遮罩永久挂着**：`update()` 默认 `maskTitle=""`，但轮询走 `screen.copy(cam = cam)`，数据类 copy 保留旧 `maskTitle` → 遮罩永不消失。
+  修法：轮询三处 copy 显式清 `maskTitle`/`maskHint`；并把所有 READY 态的一次性错误从遮罩改走 `flashBar`，遮罩只留给 `derived`（离线 / 连接中 / 无相机 / 相机在 PLAY）。
+
+### 可读性
+- 顶栏五个小标（模式 / ISO / 快门 / 电量 / 剩余）加 `shadowColor="#B3000000"` + `shadowDy` + `shadowRadius="5"`，颜色提一档、字号 9sp → 10sp。
+- `syncBelowTopBar()` 把 `noticeBar` / `diagPanel` 的 `topMargin` 设成 `topBar.height + 8`（实测 topBar 205px、面板顶 213）。
+
+### 本版引入并随即在 v1.6.0 修掉的崩溃
+为让画面吃到挖孔短边，把 `layoutInDisplayCutoutMode` 改 `ALWAYS` 并前移到 `setContentView` 之前 →
+`immersive()` 里的 `window.insetsController` 在 DecorView 未创建时 NPE，**启动即崩**。
+
+---
+
+## v1.6.0（2026-12-21，崩溃修复 + 全界面复查）
+
+### 崩溃修复（两个都要）
+1. **顺序**：`immersive()` 从 `setContentView` 之前挪到之后。
+2. **入口**：不用 `window.insetsController`（MIUI / Android 14 上它内部是 `mDecor.getWindowInsetsController()`，
+   `mDecor` 为空时**先 NPE 再轮到 `?.`**，拦不住），改用 `window.decorView.windowInsetsController`
+   —— `decorView` 的 getter 自己会 `installDecor()`，是安全入口。
+
+### 画面偏心修正
+- 症状：画面偏右，左黑边 495px / 右 405px（差 45px）。
+- 根因：横屏挖孔占掉左侧 90px，`root` 只从 x=90 起算，4:3 画面在剩余区域居中。
+- 修法：`FLAG_LAYOUT_NO_LIMITS` + `SYSTEM_UI_FLAG_LAYOUT_STABLE` + `cutoutMode=ALWAYS`（`setContentView` 之前设）。
+- 实测：`root` 变成 `[0,0][2340,1080]`，画面 `x=450..1889`，**左 450 / 右 450 完全对称**。
+
+### 界面复查后改掉的五处
+| 问题 | 实测证据 | 改法 |
+|---|---|---|
+| ⚙ 面板横跨全屏、覆盖整个画面 | `diagPanel` 宽 2250px，输入框被拉到 1400px，按钮间隙巨大 | 面板改 `wrap_content` + 顶部居中，输入框 176dp 定宽 |
+| 读数压在亮画面上读不清 | 录像亮画面下「模式 / ISO / 快门」几乎消失 | `scrim_top` / `scrim_bottom` 改三段渐变（顶 `#E6000000` → 60% 处 `#99000000` → 透明） |
+| 圆形键压画面时认不出 | `bg_circle` 用 12% 白，亮画面上几乎隐形 | 改 `#73000000` 底 + `#40FFFFFF` 描边；`bg_chip` 改 `#A6000000` |
+| 顶底栏左右边缘错 22px | 顶栏 `paddingHorizontal 16dp` vs 底栏 24dp | 底栏统一 16dp，与顶栏「已连接」、右上 ⚙ 齐边 |
+| **相册网格列宽算错** | 横向空隙 ~110px、右侧空一条、第二行文件名被裁 | GridView 不给 `columnWidth` 时 `MATCH_PARENT` 子项被测成整屏宽 → 改为按屏宽自算列数（横屏 6 / 竖屏 3）+ `columnWidth=1` 交给 `STRETCH_COLUMN_WIDTH` 均分，格高按实际列宽 4:3 动态算 |
+
+### 验收（真机 Mi 10 Pro，Android 14，横屏 2340×1080）
+| 操作 | 结果 |
+|---|---|
+| 冷启动 | 不再崩溃，18 秒内出画面 |
+| 首屏 | 4:3 画面 1440×1080 居中，左 450 / 右 450 黑边 |
+| 点 ⚙ | 面板按内容宽居中，输入框 176dp，不再横跨全屏 |
+| 点画面 | 顶底栏收走，只剩画面；再点回来 |
+| 点 ●REC | 相机切 16:9（640×360），画面等比铺开，红框贴画面四边，`REC 00:00:05` 让开顶栏 |
+| 点停止 | 回 4:3，红框消失，flash `录像已停止` |
+| 「完整 / 铺满」切换 | 铺满态画面 0..2339 全屏、红框贴四边；切回完整恢复 450 对称 |
+| 相册页 | 6 列 ×349px + 11px 间距，正好铺到 GridView 右边界 2290，每格都带「文件名 · MB」 |
+
+`assembleDebug` 39 s 通过，APK 1,387,230 字节，已装机（versionCode 14 / 1.6.0）。
+截图：`verify/v160-09-idle.png`（首屏居中）、`v160-10-rec.png`（录像红框）、`v160-06-panel2.png`（新面板）、
+`v160-15-gallery4.png`（相册网格）、`v160-17-fill-rec.png`（铺满态）。
+
+### 踩坑记录
+- **`window.insetsController` 在 MIUI + Android 14 上会先 NPE**：就算 `setContentView` 已调用过也一样，
+  安全入口是 `window.decorView.windowInsetsController`。
+- **`FLAG_LAYOUT_NO_LIMITS` 是画面吃满挖孔的关键**：只改 `cutoutMode=ALWAYS`，`root` 仍从 x=90 起算（实测 495/405 偏心不变），
+  加上这个 flag 才变成 `[0,0][2340,1080]`。
+- **`GridView` 不设 `columnWidth` 时列宽会算错**：`MATCH_PARENT` 的 cell 被量成整屏宽，导致横向空隙、格高对不上、文件名被裁。

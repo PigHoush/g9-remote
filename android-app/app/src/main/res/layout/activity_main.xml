@@ -1,16 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  G9 Remote —— 监看主界面（v1.4.0 重排）
+  G9 Remote —— 监看主界面（v1.5.0 沉浸式重排）
 
-  骨架是「取景器」而不是「手机相机」：
-    顶栏 = 只看不摸（连接态 / 模式 / ISO / 快门 / 电量 / 剩余），⚙ 才展开设置与日志
-    中间 = 画面整块吃满，不压任何按钮；录像时只描一圈红框 + 左上 REC 与机身同款秒数
-    底栏 = 只干活（相册 / AF / 快门 / 录像 / 停止）
+  这一版换了骨架思路：**画面是主体，界面是浮在上面的薄层**。
+    · 画面（stage/preview）直接吃满整个屏幕，不再被顶栏底栏挤出高度
+    · 顶栏与底栏是半透明渐变浮层（scrim），压在画面上，不占布局空间
+    · 单击画面 → 顶栏底栏一起收起/展开（一个动作，不再靠双击）
+    · 栏收起时仍保留：录像红框、左上 REC 秒数、异常遮罩、回执
 
-  三条铁律（照实测与同类实现定）：
+  四条铁律：
     1. 录像和停止是两个独立键，位置固定，永不合并——同一个键既开又停，手一滑就把正在录的停了
-    2. 单击画面不做任何事；双击切全屏。点画面刷 UI 才是误触的源头
+    2. 单击画面只做一件事：收起/展开界面栏。全屏常亮，不做第二套"全屏模式"
     3. 正常操作不常驻文字；异常用整块遮罩讲「现在怎么了 + 你该怎么办」
+    4. 画面按相机比例放大到最大（高度吃满），绝不裁切、绝不拉伸；⚙ 里另有「铺满」可选
 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/root"
@@ -18,517 +20,517 @@
     android:layout_height="match_parent"
     android:background="@color/bg">
 
+    <!-- ================= 画面：吃满整个屏幕，垫在最底下 ================= -->
+    <FrameLayout
+        android:id="@+id/stage"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <ImageView
+            android:id="@+id/preview"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="liveview"
+            android:scaleType="fitCenter" />
+
+        <!-- 录像红框：只在相机自报 progress_time > 0 时出现（照机身录像的取景红框） -->
+        <View
+            android:id="@+id/recFrame"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_margin="5dp"
+            android:background="@drawable/frame_rec"
+            android:visibility="gone" />
+
+        <!-- 左上 REC：红块 + 相机自己报的秒数，跟机身屏幕同一个数 -->
+        <LinearLayout
+            android:id="@+id/recTag"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|start"
+            android:layout_margin="14dp"
+            android:background="@drawable/bg_rec_tag"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="6dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:letterSpacing="0.18"
+                android:text="REC"
+                android:textColor="#FFFFFFFF"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/recTime"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="9dp"
+                android:fontFamily="monospace"
+                android:text="00:00:00"
+                android:textColor="#FFFFFFFF"
+                android:textSize="13sp" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- ================= 顶栏：浮在画面顶部，不占高度 ================= -->
     <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="@drawable/scrim_top"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="26dp">
+
+        <TextView
+            android:id="@+id/linkDot"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:includeFontPadding="false"
+            android:text="●"
+            android:textColor="@color/text_tertiary"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/linkText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="7dp"
+            android:letterSpacing="0.06"
+            android:shadowColor="#B3000000"
+            android:shadowRadius="6"
+            android:text="未连接"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="26dp"
+            android:layout_marginHorizontal="14dp"
+            android:background="@color/stroke" />
+
+        <!-- 读数：标签在上、值在下（UPPERCASE 小标 + 大数字），一眼扫过去不认错 -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="2dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.14"
+                android:shadowColor="#B3000000" android:shadowDy="1" android:shadowRadius="5" android:text="模式" android:textColor="@color/text_secondary" android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/modeValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:shadowColor="#B3000000"
+                android:shadowRadius="6"
+                android:text="—"
+                android:textColor="@color/text_secondary"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="18dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.14"
+                android:shadowColor="#B3000000" android:shadowDy="1" android:shadowRadius="5" android:text="ISO" android:textColor="@color/text_secondary" android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/isoValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:shadowColor="#B3000000"
+                android:shadowRadius="6"
+                android:text="—"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="18dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.14"
+                android:shadowColor="#B3000000" android:shadowDy="1" android:shadowRadius="5" android:text="快门" android:textColor="@color/text_secondary" android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/shutterValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:shadowColor="#B3000000"
+                android:shadowRadius="6"
+                android:text="—"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="18dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.14"
+                android:shadowColor="#B3000000" android:shadowDy="1" android:shadowRadius="5" android:text="电量" android:textColor="@color/text_secondary" android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/battValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:shadowColor="#B3000000"
+                android:shadowRadius="6"
+                android:text="—"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="18dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.14"
+                android:shadowColor="#B3000000" android:shadowDy="1" android:shadowRadius="5" android:text="剩余" android:textColor="@color/text_secondary" android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/remainValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:shadowColor="#B3000000"
+                android:shadowRadius="6"
+                android:text="—"
+                android:textColor="@color/text_secondary"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <!-- 次要读数只在展开 ⚙ 时露头：fps、写卡、卡状态 -->
+        <TextView
+            android:id="@+id/fpsChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
+            android:background="@drawable/bg_chip"
+            android:paddingHorizontal="11dp"
+            android:paddingVertical="6dp"
+            android:shadowColor="#B3000000" android:shadowDy="1" android:shadowRadius="5"
+            android:text="-- fps"
+            android:textColor="@color/text_secondary"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/cardChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
+            android:background="@drawable/bg_chip"
+            android:paddingHorizontal="11dp"
+            android:paddingVertical="6dp"
+            android:text="SD —"
+            android:textColor="@color/text_tertiary"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <ImageView
+            android:id="@+id/moreBtn"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:background="@drawable/bg_circle"
+            android:contentDescription="设置与日志"
+            android:padding="10dp"
+            android:src="@drawable/ic_sliders" />
+    </LinearLayout>
+
+    <!-- ================= 底栏：浮在画面底部，不占高度 ================= -->
+    <LinearLayout
+        android:id="@+id/dock"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="@drawable/scrim_bottom"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="28dp"
+        android:paddingBottom="12dp">
+
+        <ImageView
+            android:id="@+id/galleryBtn"
+            android:layout_width="50dp"
+            android:layout_height="50dp"
+            android:background="@drawable/bg_circle"
+            android:contentDescription="卡上文件"
+            android:padding="14dp"
+            android:src="@drawable/ic_gallery" />
+
+        <TextView
+            android:id="@+id/afBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginStart="12dp"
+            android:background="@drawable/bg_pill"
+            android:gravity="center"
+            android:paddingHorizontal="20dp"
+            android:text="AF"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <FrameLayout
+            android:id="@+id/shutterBtn"
+            android:layout_width="74dp"
+            android:layout_height="74dp"
+            android:background="@drawable/bg_shutter" />
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <!-- 录像：只在没录时可点 -->
+        <ImageView
+            android:id="@+id/recBtn"
+            android:layout_width="50dp"
+            android:layout_height="50dp"
+            android:background="@drawable/bg_circle_red"
+            android:contentDescription="开始录像"
+            android:padding="14dp"
+            android:src="@drawable/ic_rec" />
+
+        <!-- 停止：只在录中时可点。和录像键分开，手滑不会把正在录的停掉 -->
+        <TextView
+            android:id="@+id/stopBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginStart="12dp"
+            android:background="@drawable/bg_pill"
+            android:gravity="center"
+            android:paddingHorizontal="20dp"
+            android:text="停止"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- 提示条：录像是「在别处结束的」才出现，直到点「知道了」或下次开录 -->
+    <LinearLayout
+        android:id="@+id/noticeBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:layout_marginHorizontal="14dp"
+        android:layout_marginTop="66dp"
+        android:background="@drawable/bg_notice"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="14dp"
+        android:paddingEnd="8dp"
+        android:paddingVertical="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/noticeTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:letterSpacing="0.12"
+            android:text="录像已结束"
+            android:textColor="@color/text_tertiary"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/noticeText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:text=""
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/noticeOk"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:background="@drawable/bg_pill"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="8dp"
+            android:text="知道了"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- 设置与日志：从 ⚙ 展开，浮在顶栏下方 -->
+    <LinearLayout
+        android:id="@+id/diagPanel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="64dp"
+        android:background="@drawable/bg_panel"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/hostField"
+                android:layout_width="176dp"
+                android:layout_height="44dp"
+                android:background="@drawable/bg_pill"
+                android:hint="相机 IP"
+                android:inputType="text"
+                android:paddingHorizontal="16dp"
+                android:singleLine="true"
+                android:text="192.168.54.1"
+                android:textColor="@color/text_primary"
+                android:textColorHint="@color/text_tertiary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/connectBtn"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingHorizontal="18dp"
+                android:text="连接"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/fillBtn"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingHorizontal="18dp"
+                android:text="完整"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/logBtn"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingHorizontal="18dp"
+                android:text="日志"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <ScrollView
+            android:id="@+id/logPanel"
+            android:layout_width="match_parent"
+            android:layout_height="180dp"
+            android:layout_marginTop="10dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/logView"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="@color/text_secondary"
+                android:textIsSelectable="true"
+                android:textSize="11sp" />
+        </ScrollView>
+    </LinearLayout>
+
+    <!-- 异常遮罩：整块盖住，标题说「现在怎么了」，下面一句「你该怎么办」 -->
+    <LinearLayout
+        android:id="@+id/mask"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:orientation="vertical">
+        android:background="#E6000000"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingHorizontal="40dp"
+        android:visibility="gone">
 
-        <!-- ================= 顶栏：仪表盘 ================= -->
-        <LinearLayout
-            android:id="@+id/topBar"
-            android:layout_width="match_parent"
+        <TextView
+            android:id="@+id/maskTitle"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="#0D000000"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="16dp"
-            android:paddingVertical="9dp">
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="0.04"
+            android:text="未连接"
+            android:textColor="@color/text_primary"
+            android:textSize="21sp" />
 
-            <TextView
-                android:id="@+id/linkDot"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:includeFontPadding="false"
-                android:text="●"
-                android:textColor="@color/text_tertiary"
-                android:textSize="11sp" />
-
-            <TextView
-                android:id="@+id/linkText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="7dp"
-                android:letterSpacing="0.06"
-                android:text="未连接"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp" />
-
-            <View
-                android:layout_width="1dp"
-                android:layout_height="26dp"
-                android:layout_marginHorizontal="14dp"
-                android:background="@color/stroke" />
-
-            <!-- 读数：标签在上、值在下（UPPERCASE 小标 + 大数字），一眼扫过去不认错 -->
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:paddingHorizontal="2dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.14"
-                    android:text="模式"
-                    android:textColor="@color/text_tertiary"
-                    android:textSize="9sp" />
-
-                <TextView
-                    android:id="@+id/modeValue"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="—"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="15sp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="18dp"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.14"
-                    android:text="ISO"
-                    android:textColor="@color/text_tertiary"
-                    android:textSize="9sp" />
-
-                <TextView
-                    android:id="@+id/isoValue"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="—"
-                    android:textColor="@color/text_primary"
-                    android:textSize="15sp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="18dp"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.14"
-                    android:text="快门"
-                    android:textColor="@color/text_tertiary"
-                    android:textSize="9sp" />
-
-                <TextView
-                    android:id="@+id/shutterValue"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="—"
-                    android:textColor="@color/text_primary"
-                    android:textSize="15sp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="18dp"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.14"
-                    android:text="电量"
-                    android:textColor="@color/text_tertiary"
-                    android:textSize="9sp" />
-
-                <TextView
-                    android:id="@+id/battValue"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="—"
-                    android:textColor="@color/text_primary"
-                    android:textSize="15sp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="18dp"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.14"
-                    android:text="剩余"
-                    android:textColor="@color/text_tertiary"
-                    android:textSize="9sp" />
-
-                <TextView
-                    android:id="@+id/remainValue"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="—"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="15sp" />
-            </LinearLayout>
-
-            <Space
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
-
-            <!-- 次要读数只在展开 ⚙ 时露头：fps、写卡、卡状态 -->
-            <TextView
-                android:id="@+id/fpsChip"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="10dp"
-                android:background="@drawable/bg_chip"
-                android:paddingHorizontal="11dp"
-                android:paddingVertical="6dp"
-                android:text="-- fps"
-                android:textColor="@color/text_tertiary"
-                android:textSize="11sp"
-                android:visibility="gone" />
-
-            <TextView
-                android:id="@+id/cardChip"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="10dp"
-                android:background="@drawable/bg_chip"
-                android:paddingHorizontal="11dp"
-                android:paddingVertical="6dp"
-                android:text="SD —"
-                android:textColor="@color/text_tertiary"
-                android:textSize="11sp"
-                android:visibility="gone" />
-
-            <ImageView
-                android:id="@+id/moreBtn"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:background="@drawable/bg_circle"
-                android:contentDescription="设置与日志"
-                android:padding="9dp"
-                android:src="@drawable/ic_sliders" />
-        </LinearLayout>
-
-        <!-- ================= 舞台：画面 + 遮罩 + 提示条 ================= -->
-        <FrameLayout
-            android:id="@+id/stage"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1">
-
-            <ImageView
-                android:id="@+id/preview"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:contentDescription="liveview"
-                android:scaleType="fitCenter" />
-
-            <!-- 录像红框：只在相机自报 progress_time > 0 时出现（照机身录像的取景红框） -->
-            <View
-                android:id="@+id/recFrame"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:layout_margin="5dp"
-                android:background="@drawable/frame_rec"
-                android:visibility="gone" />
-
-            <!-- 左上 REC：红块 + 相机自己报的秒数，跟机身屏幕同一个数 -->
-            <LinearLayout
-                android:id="@+id/recTag"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="top|start"
-                android:layout_margin="14dp"
-                android:background="@drawable/bg_rec_tag"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingHorizontal="12dp"
-                android:paddingVertical="6dp"
-                android:visibility="gone">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:letterSpacing="0.18"
-                    android:text="REC"
-                    android:textColor="#FFFFFFFF"
-                    android:textSize="13sp" />
-
-                <TextView
-                    android:id="@+id/recTime"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="9dp"
-                    android:fontFamily="monospace"
-                    android:text="00:00:00"
-                    android:textColor="#FFFFFFFF"
-                    android:textSize="13sp" />
-            </LinearLayout>
-
-            <!-- 异常遮罩：整块盖住，标题说「现在怎么了」，下面一句「你该怎么办」 -->
-            <LinearLayout
-                android:id="@+id/mask"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:background="#E6000000"
-                android:gravity="center"
-                android:orientation="vertical"
-                android:paddingHorizontal="40dp"
-                android:visibility="gone">
-
-                <TextView
-                    android:id="@+id/maskTitle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:letterSpacing="0.04"
-                    android:text="未连接"
-                    android:textColor="@color/text_primary"
-                    android:textSize="21sp" />
-
-                <TextView
-                    android:id="@+id/maskHint"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:gravity="center"
-                    android:lineSpacingExtra="4dp"
-                    android:text=""
-                    android:textColor="@color/text_secondary"
-                    android:textSize="14sp" />
-
-                <TextView
-                    android:id="@+id/maskDetail"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:gravity="center"
-                    android:text=""
-                    android:textColor="@color/text_tertiary"
-                    android:textIsSelectable="true"
-                    android:textSize="11sp" />
-            </LinearLayout>
-
-            <!-- 提示条：录像是「在别处结束的」才出现，直到点「知道了」或下次开录 -->
-            <LinearLayout
-                android:id="@+id/noticeBar"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_gravity="top"
-                android:layout_margin="14dp"
-                android:background="@drawable/bg_notice"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="14dp"
-                android:paddingEnd="8dp"
-                android:paddingVertical="10dp"
-                android:visibility="gone">
-
-                <TextView
-                    android:id="@+id/noticeTitle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.12"
-                    android:text="录像已结束"
-                    android:textColor="@color/text_tertiary"
-                    android:textSize="11sp" />
-
-                <TextView
-                    android:id="@+id/noticeText"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:layout_weight="1"
-                    android:text=""
-                    android:textColor="@color/text_primary"
-                    android:textSize="13sp" />
-
-                <TextView
-                    android:id="@+id/noticeOk"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
-                    android:background="@drawable/bg_pill"
-                    android:paddingHorizontal="16dp"
-                    android:paddingVertical="8dp"
-                    android:text="知道了"
-                    android:textColor="@color/text_primary"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <!-- 设置与日志：从 ⚙ 展开，盖住画面顶部，收起后画面干净 -->
-            <LinearLayout
-                android:id="@+id/diagPanel"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_gravity="top"
-                android:layout_margin="14dp"
-                android:background="@drawable/bg_panel"
-                android:orientation="vertical"
-                android:padding="12dp"
-                android:visibility="gone">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <EditText
-                        android:id="@+id/hostField"
-                        android:layout_width="0dp"
-                        android:layout_height="44dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_pill"
-                        android:hint="相机 IP"
-                        android:inputType="text"
-                        android:paddingHorizontal="16dp"
-                        android:singleLine="true"
-                        android:text="192.168.54.1"
-                        android:textColor="@color/text_primary"
-                        android:textColorHint="@color/text_tertiary"
-                        android:textSize="13sp" />
-
-                    <TextView
-                        android:id="@+id/connectBtn"
-                        android:layout_width="wrap_content"
-                        android:layout_height="44dp"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/bg_pill"
-                        android:gravity="center"
-                        android:paddingHorizontal="18dp"
-                        android:text="连接"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <TextView
-                        android:id="@+id/fillBtn"
-                        android:layout_width="wrap_content"
-                        android:layout_height="44dp"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/bg_pill"
-                        android:gravity="center"
-                        android:paddingHorizontal="18dp"
-                        android:text="填充"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <TextView
-                        android:id="@+id/logBtn"
-                        android:layout_width="wrap_content"
-                        android:layout_height="44dp"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/bg_pill"
-                        android:gravity="center"
-                        android:paddingHorizontal="18dp"
-                        android:text="日志"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-                </LinearLayout>
-
-                <ScrollView
-                    android:id="@+id/logPanel"
-                    android:layout_width="match_parent"
-                    android:layout_height="180dp"
-                    android:layout_marginTop="10dp"
-                    android:visibility="gone">
-
-                    <TextView
-                        android:id="@+id/logView"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:textColor="@color/text_secondary"
-                        android:textIsSelectable="true"
-                        android:textSize="11sp" />
-                </ScrollView>
-            </LinearLayout>
-        </FrameLayout>
-
-        <!-- ================= 底栏：只干活 ================= -->
-        <LinearLayout
-            android:id="@+id/dock"
-            android:layout_width="match_parent"
+        <TextView
+            android:id="@+id/maskHint"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="#0D000000"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="24dp"
-            android:paddingVertical="10dp">
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:lineSpacingExtra="4dp"
+            android:text=""
+            android:textColor="@color/text_secondary"
+            android:textSize="14sp" />
 
-            <ImageView
-                android:id="@+id/galleryBtn"
-                android:layout_width="50dp"
-                android:layout_height="50dp"
-                android:background="@drawable/bg_circle"
-                android:contentDescription="卡上文件"
-                android:padding="14dp"
-                android:src="@drawable/ic_gallery" />
-
-            <TextView
-                android:id="@+id/afBtn"
-                android:layout_width="wrap_content"
-                android:layout_height="44dp"
-                android:layout_marginStart="12dp"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:paddingHorizontal="20dp"
-                android:text="AF"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp" />
-
-            <Space
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
-
-            <FrameLayout
-                android:id="@+id/shutterBtn"
-                android:layout_width="74dp"
-                android:layout_height="74dp"
-                android:background="@drawable/bg_shutter" />
-
-            <Space
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
-
-            <!-- 录像：只在没录时可点 -->
-            <ImageView
-                android:id="@+id/recBtn"
-                android:layout_width="50dp"
-                android:layout_height="50dp"
-                android:background="@drawable/bg_circle_red"
-                android:contentDescription="开始录像"
-                android:padding="14dp"
-                android:src="@drawable/ic_rec" />
-
-            <!-- 停止：只在录中时可点。和录像键分开，手滑不会把正在录的停掉 -->
-            <TextView
-                android:id="@+id/stopBtn"
-                android:layout_width="wrap_content"
-                android:layout_height="44dp"
-                android:layout_marginStart="12dp"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:paddingHorizontal="20dp"
-                android:text="停止"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp" />
-        </LinearLayout>
+        <TextView
+            android:id="@+id/maskDetail"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:text=""
+            android:textColor="@color/text_tertiary"
+            android:textIsSelectable="true"
+            android:textSize="11sp" />
     </LinearLayout>
 
     <!-- 短回执：成功提示三秒淡出，命令被拒五秒，绝不常驻 -->
@@ -537,7 +539,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="112dp"
+        android:layout_marginBottom="120dp"
         android:background="@drawable/bg_panel"
         android:maxWidth="560dp"
         android:paddingHorizontal="18dp"

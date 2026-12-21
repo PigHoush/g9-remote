@@ -3,16 +3,22 @@ package com.pighoush.g9remote
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.RectF
+import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
@@ -88,10 +94,14 @@ class MainActivity : Activity() {
     private var recMiss = 0
     /** 上一拍相机自报是否在录：用来抓"在别处被停掉" */
     private var lastRecActive = false
-    /** 全屏（只留画面 + 红框 + REC） */
-    private var full = false
-    /** 双击判定 */
-    private var lastTapAt = 0L
+    /**
+     * 界面栏（顶栏 + 底栏）是否展开展示。
+     * 画面永远吃满整屏，栏是浮在画面上的半透明薄层；单击画面就在这两个状态间切。
+     */
+    private var chromeOn = true
+    /** 上一帧图传的像素尺寸：相机切模式会换一套尺寸，变了就要重贴红框与 REC */
+    private var frameW = 0
+    private var frameH = 0
     /** 展开 ⚙ 才显示 fps / 卡状态这类次要读数 */
     private var moreOpen = false
 
@@ -132,9 +142,28 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
-
+        // 画面要吃到挖孔那条短边：横屏时左侧挖孔会白占一条 30dp 的黑带，
+        // 结果不只是画面变窄，还会整体偏右（左右黑边不对称）。必须在 setContentView 之前设。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // 让窗口能铺到挖孔/系统栏所在的那条边上，否则 root 从挖孔右侧起算，
+        // 4:3 画面在剩余区域居中 → 视觉上偏右（实测左黑边 495 / 右 405）。
+        window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        setContentView(R.layout.activity_main)
+        // immersive() 必须在 setContentView 之后：它要摸 window.insetsController，
+        // 而 DecorView 在 setContentView 之前还没建出来（会 NPE 崩掉）。
         immersive()
 
         preview = find(R.id.preview)
@@ -172,17 +201,12 @@ class MainActivity : Activity() {
         logPanel = find(R.id.logPanel)
         logView = find(R.id.logView)
 
-        // 单击画面什么都不做；320ms 内第二下才算双击 → 切全屏。
-        // 不在这里做 "点一下刷 UI"：那是误触的源头（手扶机器、擦屏幕都会点到）。
-        stage.setOnClickListener {
-            val now = System.currentTimeMillis()
-            if (now - lastTapAt < 320) {
-                lastTapAt = 0
-                toggleFull()
-            } else {
-                lastTapAt = now
-            }
-        }
+        // 单击画面就切界面栏（收起 / 展开）。画面本身永远是整屏，所以这里只剩一件事：
+        // 把浮在上面的那两条薄层让开。不做双击、不做"点一下刷 UI"——后者是误触的源头。
+        stage.setOnClickListener { toggleChrome() }
+
+        // 遮罩盖着时不该能点画面切栏：那不是取景状态
+        mask.setOnClickListener { /* 吃掉点击 */ }
 
         // 快门：点一下 = 拍一张；按住不放 = B 门（按下开始曝光，松开 capture_cancel 结束）
         shutterBtn.setOnTouchListener { v, e ->
@@ -232,13 +256,23 @@ class MainActivity : Activity() {
             client.host = hostField.text.toString().trim().ifEmpty { G9Client.DEFAULT_HOST }
             scope.launch { connect() }
         }
-        find<View>(R.id.fillBtn).setOnClickListener {
+        find<View>(R.id.fillBtn).setOnClickListener { v ->
+            // 默认完整（fitCenter）：保持相机 4:3 的比例，放大到高度吃满整屏——比例永不改。
+            // 点一下切成铺满（centerCrop）：填满屏幕但裁掉画面上下/左右。
+            val toFit = preview.scaleType != ImageView.ScaleType.FIT_CENTER
             preview.scaleType =
-                if (preview.scaleType == ImageView.ScaleType.FIT_CENTER)
-                    ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+                if (toFit) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
+            (v as TextView).text = if (toFit) "完整" else "铺满"
+            layoutStageOverlays()
+            log(if (toFit) "画面切完整（按相机比例，两侧留黑）" else "画面切铺满（裁切填满，比例不再等于相机）")
         }
 
         log("G9 Remote v${BuildConfig.VERSION_NAME} 启动，目标 ${client.host}")
+        // 顶栏是浮层、高度由内容量出来，所以下面这些东西得等它量完再对位
+        topBar.post {
+            syncBelowTopBar()
+            layoutStageOverlays()
+        }
         loops()
         scope.launch { connect() }
     }
@@ -448,7 +482,7 @@ class MainActivity : Activity() {
                     if (cam.recActive) {
                         recMiss = 0
                         Log.i("G9Remote", "rec tick t=${cam.progressTime}")
-                        screen = screen.copy(cam = cam)
+                        screen = screen.copy(cam = cam, maskTitle = "", maskHint = "")
                         render()
                     } else {
                         recMiss++
@@ -459,16 +493,16 @@ class MainActivity : Activity() {
                             update(
                                 Phase.READY,
                                 cam = cam,
-                                maskTitle = "命令发了，但相机没在录",
-                                maskHint = "机身的模式拨盘要停在录像档。切好之后按下面的录像键重来一次。"
+                                flash = "命令发了但相机没在录 · 机身拨盘要在录像档，切好再点一次",
+                                flashError = true
                             )
                         } else {
-                            screen = screen.copy(cam = cam)
+                            screen = screen.copy(cam = cam, maskTitle = "", maskHint = "")
                             render()
                         }
                     }
                 } else {
-                    screen = screen.copy(cam = cam)
+                    screen = screen.copy(cam = cam, maskTitle = "", maskHint = "")
                     render()
                 }
             }
@@ -558,6 +592,14 @@ class MainActivity : Activity() {
                 val bmp: Bitmap? = client.decodeFrame(bytes)
                 if (bmp != null) runOnUiThread {
                     preview.setImageBitmap(bmp)
+                    // 相机切模式会把图传换一套尺寸（拍照 4:3 ↔ 录像 16:9 之类）。
+                    // 尺寸一变就重贴红框与 REC，否则它们会停在上一套比例上。
+                    if (bmp.width != frameW || bmp.height != frameH) {
+                        frameW = bmp.width
+                        frameH = bmp.height
+                        log("图传尺寸 ${bmp.width}x${bmp.height}")
+                        layoutStageOverlays()
+                    }
                     frameCount++
                 }
             },
@@ -598,8 +640,8 @@ class MainActivity : Activity() {
             log("⚠ 快门失败：${reply.take(80)}")
             update(
                 Phase.READY, cam = cam,
-                maskTitle = "快门没有回 ok",
-                maskHint = "机身的模式拨盘要在拍照档。切好之后重按快门。"
+                flash = "快门没回 ok · 机身拨盘要在拍照档",
+                flashError = true
             )
         }
     }
@@ -664,10 +706,16 @@ class MainActivity : Activity() {
             val ok = r.contains("<result>ok</result>")
             log("录像开始 -> ${r.take(50)}")
             if (!ok) {
+                // 被拒的声音就一句"重来"就够了：这是可恢复的瞬时错误，不该拿遮罩把画面全盖住。
+                // 原始回包只进日志，界面上不甩 XML。
+                log("⚠ 录像命令被拒：${r.take(80)}")
                 update(
                     screen.phase, cam = screen.cam,
-                    maskTitle = "相机没接受录像命令",
-                    maskHint = "回包：${r.take(60)}"
+                    maskTitle = "",
+                    flash = if (r.contains("err_busy"))
+                        "相机正忙 · 多半在写卡或机身刚被操作，等两秒再点"
+                    else "相机没接录像命令 · 到机身确认拨盘在录像档",
+                    flashError = true
                 )
                 return@launch
             }
@@ -706,8 +754,8 @@ class MainActivity : Activity() {
             } else if (cam?.recActive == true) {
                 update(
                     Phase.READY, cam = cam,
-                    maskTitle = "停了，但相机还在报进度",
-                    maskHint = "相机还在录 ${hms(cam.progressTime)}。到机身上按一次停止。"
+                    flash = "停了但相机还在录 ${hms(cam.progressTime)} · 到机身上按一次停止",
+                    flashError = true
                 )
             } else {
                 update(Phase.READY, flash = "录像已停止", cam = cam)
@@ -770,22 +818,120 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------------------------------------------------------------- 全屏
+    // ---------------------------------------------------------------- 界面栏
 
-    /** 全屏只留画面：顶栏底栏一起收走，红框和 REC 保留（录像时最需要看见的就是这两样） */
-    private fun toggleFull() {
-        full = !full
-        topBar.visibility = if (full) View.GONE else View.VISIBLE
-        dock.visibility = if (full) View.GONE else View.VISIBLE
-        // 进全屏要顺手把 ⚙ 面板收了，而且 moreOpen 必须一起复位：
-        // 否则退出后第一次点 ⚙ 只是把 true 翻成 false，看着像"点了没反应"
-        if (full) {
+    /**
+     * 收起 / 展开界面栏。
+     *
+     * 画面本身不吃布局高度（preview 是 match_parent 铺满整屏），所以这里只管两件事：
+     * 让顶栏往上滑出去、底栏往下滑出去，透明度归零后设 GONE（GONE 是为了别挡住画面的点击）。
+     * 录像红框与左上 REC 不在其中——那是取景的一部分，任何时候都得看见。
+     */
+    private fun toggleChrome() {
+        chromeOn = !chromeOn
+        val dur = 190L
+        slide(topBar, up = true, dur = dur)
+        slide(dock, up = false, dur = dur)
+        // REC 标签跟着顶栏一起让位，不然录像时顶栏一展开就把秒数压住了
+        recTag.animate()
+            .translationY(if (chromeOn) topBar.height.toFloat() else 0f)
+            .setDuration(dur).start()
+
+        if (!chromeOn) {
+            // 收起时把 ⚙ 面板一起收了，更多一次点击才干净。
+            // moreOpen 必须跟着复位，否则再展开后第一次点 ⚙ 只是把 true 翻成 false，看着像"点了没反应"
             diagPanel.visibility = View.GONE
             fpsChip.visibility = View.GONE
             cardChip.visibility = View.GONE
             moreOpen = false
         }
-        log(if (full) "进全屏（双击退出）" else "退出全屏")
+        log(if (chromeOn) "展开界面栏" else "收起界面栏（单击画面恢复）")
+    }
+
+    /** 把一条栏往上 / 往下滑出去再滑回来，透明度同步 */
+    private fun slide(v: View, up: Boolean, dur: Long) {
+        if (chromeOn) {
+            v.visibility = View.VISIBLE
+            v.animate().alpha(1f).translationY(0f).setDuration(dur).start()
+        } else {
+            val dist = if (up) -v.height.toFloat() else v.height.toFloat()
+            v.animate().alpha(0f).translationY(dist).setDuration(dur)
+                .withEndAction {
+                    if (!chromeOn) {
+                        v.visibility = View.GONE
+                        v.translationY = 0f // 复位，下次展开不从屏幕外飞入
+                    }
+                }.start()
+        }
+    }
+
+    // ---------------------------------------------------------------- 画面内定位
+
+    /**
+     * 画面在屏幕上实际占的矩形（考虑 scaleType）。
+     *
+     * preview 铺满整屏，但图传是 4:3，屏幕上左右必然留黑。红框和 REC 必须贴着**画面**，
+     * 不是贴屏幕边——否则录像时红框会跑到黑边上，看着像整个屏幕都在录。
+     */
+    private fun stageRect(imgW: Int, imgH: Int): RectF? {
+        val vw = stage.width
+        val vh = stage.height
+        if (vw == 0 || vh == 0 || imgW <= 0 || imgH <= 0) return null
+        val r = imgW.toFloat() / imgH
+        val vr = vw.toFloat() / vh
+        var w = vw.toFloat()
+        var h = vh.toFloat()
+        if (preview.scaleType == ImageView.ScaleType.FIT_CENTER) {
+            if (vr > r) w = vh * r else h = vw / r
+        } else {
+            if (vr > r) h = vw / r else w = vh * r
+        }
+        val l = (vw - w) / 2f
+        val t = (vh - h) / 2f
+        return RectF(l, t, l + w, t + h)
+    }
+
+    /** 红框与 REC 贴到画面矩形上；尺寸或比例一变就要重贴 */
+    private fun layoutStageOverlays() {
+        val bmp = (preview.drawable as? BitmapDrawable)?.bitmap ?: return
+        val rect = stageRect(bmp.width, bmp.height) ?: return
+        val d = resources.displayMetrics.density
+
+        (recFrame.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.width = rect.width().toInt()
+            lp.height = rect.height().toInt()
+            lp.gravity = Gravity.CENTER
+            lp.setMargins(0, 0, 0, 0)
+            recFrame.layoutParams = lp
+        }
+
+        (recTag.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.gravity = Gravity.TOP or Gravity.START
+            lp.setMargins(
+                (rect.left + 14 * d).toInt(),
+                (rect.top + 14 * d).toInt(),
+                0, 0
+            )
+            recTag.layoutParams = lp
+        }
+        // 顶栏展开时把 REC 让到顶栏下面，收起时回到画面左上——位移交给 translationY，
+        // 直接改 margin 会跳一下，跟着栏一起滑才顺眼
+        recTag.translationY = if (chromeOn) topBar.height.toFloat() else 0f
+    }
+
+    /**
+     * 提示条与 ⚙ 面板要落在顶栏下沿之外。
+     * 顶栏是浮层、高度由内容决定，所以只能等它量完之后再把下面这些东西推开。
+     */
+    private fun syncBelowTopBar() {
+        val h = topBar.height
+        if (h <= 0) return
+        listOf(noticeBar, diagPanel).forEach { v ->
+            (v.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.topMargin = h + 8
+                v.layoutParams = lp
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 杂项
@@ -803,14 +949,18 @@ class MainActivity : Activity() {
     }
 
     private fun immersive() {
+        // 注意：不要用 window.insetsController —— 它内部是 mDecor.getWindowInsetsController()，
+        // mDecor 还没建好时会直接 NPE（MIUI/Android 14 上实测必崩）。
+        // window.decorView 的 getter 会自己 installDecor()，是安全的入口。
+        val dv = window.decorView
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.insetsController?.let {
+            dv.windowInsetsController?.let {
                 it.hide(WindowInsets.Type.systemBars())
                 it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             }
         } else {
             @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility =
+            dv.systemUiVisibility =
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
                     View.SYSTEM_UI_FLAG_FULLSCREEN or
                     View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or

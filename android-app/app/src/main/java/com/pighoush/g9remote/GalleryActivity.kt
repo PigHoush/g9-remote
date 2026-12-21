@@ -53,6 +53,12 @@ class GalleryActivity : Activity() {
     private val picked = LinkedHashSet<String>()
     private var adapterRef: Adapter? = null
     private var thumbJobs: List<Job> = emptyList()
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /** 单格图高：按列宽 4:3 算，跟列宽一起决定，写死会让横竖屏都错位 */
+    private var cellH = 0
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_gallery)
@@ -60,6 +66,22 @@ class GalleryActivity : Activity() {
         title = findViewById(R.id.galleryTitle)
         status = findViewById(R.id.galleryStatus)
         downloadBtn = findViewById(R.id.galleryDownload)
+
+        // GridView 不给 columnWidth 时，MATCH_PARENT 的子项会被测成整屏宽，
+        // 列宽算错 → 横向留出巨大空隙、纵向挤在一起。这里按屏宽自己算列宽。
+        run {
+            val dm = resources.displayMetrics
+            val sidePad = dp(18) * 2
+            val span = dp(4)
+            val cols = if (dm.widthPixels > dm.heightPixels) 6 else 3
+            val colW = ((dm.widthPixels - sidePad - span * (cols - 1)) / cols).coerceAtLeast(dp(80))
+            cellH = colW * 3 / 4
+            grid.numColumns = cols
+            // columnWidth 只当"期望列宽"，再由 STRETCH_COLUMN_WIDTH 均分到整屏，
+            // 否则算出的列宽和 GridView 实际布的列会对不上，右侧留一条空。
+            grid.columnWidth = 1
+            grid.stretchMode = GridView.STRETCH_COLUMN_WIDTH
+        }
 
         findViewById<View>(R.id.galleryBack).setOnClickListener { finish() }
         findViewById<View>(R.id.galleryRefresh).setOnClickListener { load() }
@@ -247,7 +269,9 @@ class GalleryActivity : Activity() {
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
             val item = items[position]
-            val cell = (convertView as? FrameLayout) ?: buildCell()
+            val gv = parent as? GridView
+            val gw = if (gv != null) gv.width / gv.numColumns.coerceAtLeast(1) else 0
+            val cell = (convertView as? FrameLayout) ?: buildCell(if (gw > 0) gw else cellH * 4 / 3)
             val img = cell.getChildAt(0) as ImageView
             val name = cell.getChildAt(1) as TextView
             val mark = cell.getChildAt(2) as TextView
@@ -263,12 +287,11 @@ class GalleryActivity : Activity() {
             return cell
         }
 
-        private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-        private fun buildCell(): FrameLayout = FrameLayout(this@GalleryActivity).apply {
+        private fun buildCell(colW: Int): FrameLayout = FrameLayout(this@GalleryActivity).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(150)
+                colW * 3 / 4
             )
             setPadding(dp(4), dp(4), dp(4), dp(4))
             addView(ImageView(this@GalleryActivity).apply {

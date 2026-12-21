@@ -17,6 +17,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -207,6 +208,7 @@ class MainActivity : Activity() {
         noticeOk = find(R.id.noticeOk)
         flashBar = find(R.id.flashBar)
         diagPanel = find(R.id.diagPanel)
+        gearRows = find(R.id.gearRows)
         hostField = find(R.id.hostField)
         shutterBtn = find(R.id.shutterBtn)
         recBtn = find(R.id.recBtn)
@@ -263,6 +265,7 @@ class MainActivity : Activity() {
             diagPanel.visibility = if (moreOpen) View.VISIBLE else View.GONE
             fpsChip.visibility = if (moreOpen) View.VISIBLE else View.GONE
             cardChip.visibility = if (moreOpen) View.VISIBLE else View.GONE
+            if (moreOpen) openGear()
         }
         find<View>(R.id.logBtn).setOnClickListener {
             logPanel.visibility = if (logPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -458,6 +461,8 @@ class MainActivity : Activity() {
         flashJob?.cancel()
         flashBar.text = text
         flashBar.setTextColor(getColor(if (error) R.color.warn else R.color.text_primary))
+        // ⚙ 面板展开时把回执压到屏幕最下沿：原来那位置会正好盖住白平衡那行 chip
+        flashBar.translationY = if (moreOpen) dp(132).toFloat() else 0f
         flashBar.visibility = View.VISIBLE
         flashJob = scope.launch {
             delay(if (error) 5000 else 3000)
@@ -603,6 +608,20 @@ class MainActivity : Activity() {
         val iso = attrField(isoRaw, "iso", "value")
         val sh = attrField(shRaw, "shtrspeed", "value")
         val ap = attrField(apRaw, "focal", "value")
+        // 档位台账的**唯一**写入点：读到的就是相机真有的。不写相机、不猜表。
+        var learned = false
+        if (iso.isNotEmpty() && gearStore.learn("iso", iso)) learned = true
+        if (sh.isNotEmpty() && gearStore.learn("shtrspeed", sh)) learned = true
+        // 白平衡只在面板开着时顺带学一次：不给常驻轮询多加一条请求
+        if (moreOpen) {
+            val wbNow = attrField(runCatching { client.getSetting("whitebalance") }.getOrNull().orEmpty(), "whitebalance", "value")
+            if (wbNow.isNotEmpty()) {
+                gearWb = wbNow
+                if (gearStore.learn("whitebalance", wbNow)) learned = true
+            }
+        }
+        // 面板开着时新学到档位，就把这一行补上（节流，别每 1.1 秒闪一次）
+        if (learned) maybeRebuildGear()
         if (iso.isEmpty() || sh.isEmpty() || ap.isEmpty()) {
             log("曝光读取：iso=<${isoRaw.take(80)}> sh=<${shRaw.take(80)}> focal=<${apRaw.take(80)}>")
         }
@@ -628,6 +647,269 @@ class MainActivity : Activity() {
             if (m != null) return m.groupValues[1]
         }
         return ""
+    }
+
+    // ================================================== 档位面板（v1.10.0）
+    // 需求（用户 2026-12-21）：ISO / 快门 / 白平衡都能点改，EV 只读灰字。
+    // 铁律三条：
+    //   ① 合法值只从相机 allmenu 取（[G9Client.settingValues]），不在代码里写死；
+    //   ② 写只代表"相机收下了"，界面一律显示**回读**值；
+    //   ③ 相机吸附或被拒，就明说"相机选了 X 不是 Y"，不假装写成功。
+
+    private lateinit var gearRows: LinearLayout
+    private var gearIso = ""
+    private var gearShutter = ""
+    private var gearWb = ""
+    private var gearEv = ""
+    private var gearBusy = false
+
+    /** 已提示过的快门外表外编码，避免每次重建面板都刷同一句日志 */
+    private var unknownShutterNote = ""
+
+    /** 档位台账：只装相机真报回来的值，空着就空着，不拿编出来的表凑数 */
+    private val gearStore by lazy { GearStore(this) }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    /** 台账学到新档位时补面板；节流 800ms，避免拨盘时每秒重搭一次视图 */
+    private var gearRebuildAt = 0L
+    private fun maybeRebuildGear() {
+        if (!moreOpen) return
+        val now = System.currentTimeMillis()
+        if (now - gearRebuildAt < 800) return
+        gearRebuildAt = now
+        runOnUiThread { scope.launch { buildGear() } }
+    }
+
+    /** 展开 ⚙ 时调用：先量当前值，再搭面板 */
+    private fun openGear() {
+        scope.launch {
+            if (screen.phase == Phase.READY) refreshGearValues()
+            buildGear()
+        }
+    }
+
+    private suspend fun refreshGearValues() {
+        gearIso = attrField(runCatching { client.getSetting("iso") }.getOrNull().orEmpty(), "iso", "value")
+        gearShutter = attrField(runCatching { client.getSetting("shtrspeed") }.getOrNull().orEmpty(), "shtrspeed", "value")
+        gearWb = attrField(runCatching { client.getSetting("whitebalance") }.getOrNull().orEmpty(), "whitebalance", "value")
+        gearEv = attrField(runCatching { client.getSetting("exposure") }.getOrNull().orEmpty(), "exposure", "value")
+    }
+
+    private suspend fun buildGear() {
+        if (!::gearRows.isInitialized) return
+        // 重建前记住各行横滑位置：拨盘时这行每秒都在补档，不记位置的话视图会一直跳回最左，看着就是"乱"
+        val keepScroll = gearScrollPositions()
+        gearRows.removeAllViews()
+        val ready = screen.phase == Phase.READY
+        val locked = gearBusy || !ready || recording || screen.cam?.recActive == true
+
+        // 档位表一律来自台账（相机读回来的真值）。allmenu 只是"菜单项枚举"，
+        // 和"这台机器能写哪些值"不是一回事，所以不再当数据源用。
+        // 快门表外编码（目前只见到 16384/256 一种，含义未确认，可能是 T 门标志位）
+        // 不往界面上甩原始码，免得看着像乱码；原始值仍留在台账里，哪天认出来了直接用
+        val shOptions = gearStore.list("shtrspeed").mapNotNull { raw ->
+            val label = Apex.shutter(raw)
+            if (label.isEmpty()) {
+                if (unknownShutterNote != raw) {
+                    unknownShutterNote = raw
+                    log("快门：遇到表外编码 $raw，已从档位行跳过（含义未确认）")
+                }
+                null
+            } else label to raw
+        }
+        addGearRow("ISO", gearStore.list("iso").map { isoLabel(it) to it }, gearIso, "iso", locked)
+        addGearRow("快门", shOptions, gearShutter, "shtrspeed", locked)
+        addGearRow("白平衡", gearStore.list("whitebalance").map { wbLabel(it) to it }, gearWb, "whitebalance", locked)
+        addGearReadonly("EV", Apex.ev(gearEv).ifEmpty { gearEv }, "相机不接受 EV 写入")
+        restoreGearScroll(keepScroll)
+    }
+
+    /** 按 cmdType 收集各行横向滚动位置 */
+    private fun gearScrollPositions(): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        for (i in 0 until gearRows.childCount) {
+            val row = gearRows.getChildAt(i) as? ViewGroup ?: continue
+            for (j in 0 until row.childCount) {
+                val hsv = row.getChildAt(j) as? HorizontalScrollView ?: continue
+                val t = hsv.tag as? String ?: continue
+                out[t] = hsv.scrollX
+            }
+        }
+        return out
+    }
+
+    private fun restoreGearScroll(saved: Map<String, Int>) {
+        if (saved.isEmpty()) return
+        for (i in 0 until gearRows.childCount) {
+            val row = gearRows.getChildAt(i) as? ViewGroup ?: continue
+            for (j in 0 until row.childCount) {
+                val hsv = row.getChildAt(j) as? HorizontalScrollView ?: continue
+                val t = hsv.tag as? String ?: continue
+                saved[t]?.let { hsv.scrollTo(it, 0) }
+            }
+        }
+    }
+
+    private fun addGearRow(
+        title: String,
+        options: List<Pair<String, String>>,
+        currentWrite: String,
+        cmdType: String,
+        locked: Boolean
+    ) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(dp(760), ViewGroup.LayoutParams.WRAP_CONTENT)
+                .also { it.topMargin = dp(8) }
+        }
+        row.addView(TextView(this).apply {
+            text = title
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 12f
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(dp(58), dp(30))
+        })
+        if (options.isEmpty()) {
+            row.addView(TextView(this).apply {
+                text = when {
+                    screen.phase != Phase.READY -> "未连接"
+                    // 不拿编出来的表凑数：没学到就说没学到，并告诉人怎么让它学
+                    else -> "还没学到——拨一下机身拨盘，读到的每一档都会记下来"
+                }
+                setTextColor(getColor(R.color.text_tertiary))
+                textSize = 12f
+            })
+            gearRows.addView(row)
+            return
+        }
+        val strip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((label, write) in options) {
+            val on = write == currentWrite
+            strip.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                minHeight = dp(30)
+                setTextColor(getColor(if (on) R.color.accent else R.color.text_primary))
+                setBackgroundResource(if (on) R.drawable.bg_chip_on else R.drawable.bg_chip)
+                alpha = if (locked && !on) 0.35f else 1f
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).also { it.marginEnd = dp(6) }
+                setOnClickListener {
+                    if (locked) return@setOnClickListener
+                    applyGear(cmdType, write, title, label)
+                }
+            })
+        }
+        // 末尾留一段空：滑到最头时最后一颗 chip 不会被容器边缘切一半
+        strip.setPadding(0, 0, dp(18), 0)
+        row.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            tag = cmdType   // 重建时按这个把横滑位置放回去
+            addView(strip)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        gearRows.addView(row)
+    }
+
+    /** 只读项：灰字 + 一句为什么，不装成能点 */
+    private fun addGearReadonly(title: String, value: String, why: String) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(dp(760), ViewGroup.LayoutParams.WRAP_CONTENT)
+                .also { it.topMargin = dp(8) }
+        }
+        row.addView(TextView(this).apply {
+            text = title
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(dp(58), ViewGroup.LayoutParams.WRAP_CONTENT)
+        })
+        row.addView(TextView(this).apply {
+            text = (value.ifEmpty { "—" }) + "　" + why
+            setTextColor(getColor(R.color.text_tertiary))
+            textSize = 12f
+        })
+        gearRows.addView(row)
+    }
+
+    private fun isoLabel(v: String): String = when (v) {
+        "auto" -> "AUTO"
+        "i_iso" -> "iISO"
+        else -> v
+    }
+
+    /** 白平衡显示名（纯文案，不是协议值；协议值仍是 cmd_value 原文） */
+    private fun wbLabel(v: String): String = when {
+        v == "auto" -> "自动"
+        v == "auto_cool" -> "自动冷"
+        v == "auto_warm" -> "自动暖"
+        v == "daylight" -> "日光"
+        v == "cloudy" -> "阴天"
+        v == "shade" -> "阴影"
+        v == "halogen" -> "白炽灯"
+        v == "flash" -> "闪光灯"
+        v.startsWith("white_set") -> "自定义" + v.removePrefix("white_set")
+        v.startsWith("color_temp") -> "色温" + v.removePrefix("color_temp")
+        else -> v
+    }
+
+    private fun applyGear(type: String, value: String, title: String, label: String) {
+        scope.launch {
+            gearBusy = true
+            buildGear()
+            val set = runCatching { client.setSetting(type, value) }.getOrNull().orEmpty()
+            // 相机对 setsetting 的回包首字符就是换行，原样截取会让日志看起来像空回包。
+            // 更关键的是"回 ok 但值被改"在 G9 上是常态（ISO 步进 1EV 时就近吸附），所以只认回读。
+            val setTag = set.replace(Regex("\\s+"), " ").trim().take(120)
+            // 写入不是立刻可见：最多读 3 轮，读到写入值就停，既不白等也不误判
+            var got = ""
+            for (i in 0 until 3) {
+                delay(if (i == 0) 600L else 350L)
+                val read = runCatching { client.getSetting(type) }.getOrNull().orEmpty()
+                got = attrField(read, type, "value")
+                if (got == value) break
+            }
+            gearBusy = false
+            refreshGearValues()
+            if (type == "iso" || type == "shtrspeed") readExposure() else render()
+            buildGear()
+            // 相机在自动档时，写入会先瞬时生效、随后被自动曝光改回去（实测快门 1/3200 三秒内跳到 1/2000，
+            // ISO 1600 跳到 400）。只读一次会把这种情况误报成成功，所以守 1.5 秒再复查一次。
+            delay(1500)
+            val again = runCatching { client.getSetting(type) }.getOrNull().orEmpty()
+            val got2 = attrField(again, type, "value")
+            if (got2.isNotEmpty() && got2 != got) {
+                got = got2
+                refreshGearValues()
+                if (type == "iso" || type == "shtrspeed") readExposure() else render()
+                buildGear()
+            }
+            // 相机最后停留的那个值，就是它真有的那一档，记台账
+            if (got.isNotEmpty()) gearStore.learn(type, got)
+            log("档位 $title 写 $value → 回读 ${got.ifEmpty { "(空)" }}｜set=$setTag")
+            when {
+                got.isEmpty() -> update(flash = "$title：相机没回话，看日志", flashError = true)
+                got != value -> update(
+                    flash = "$title：相机把 $label 改成了 ${gearShow(type, got)}",
+                    flashError = true
+                )
+                else -> update(flash = "$title → $label")
+            }
+        }
+    }
+
+    /** 回读值转成屏幕上的说法（相机吸附加提示时用，不能把原始编码甩给用户） */
+    private fun gearShow(type: String, raw: String): String = when (type) {
+        "iso" -> isoLabel(raw)
+        "shtrspeed" -> Apex.shutter(raw).ifEmpty { raw }
+        "whitebalance" -> wbLabel(raw)
+        else -> raw
     }
 
     private fun startPreview(force: Boolean = false) {

@@ -129,6 +129,46 @@ class G9Client(
     /** 读某项设置，返回 settingvalue 的原始 XML；G9 上 fnumber/lens 恒为 err_critical */
     suspend fun getSetting(type: String): String = get("getsetting&type=$type")
 
+    /**
+     * 写一项设置。**回包只说"收下了"，不代表"改了"**——相机可能吸附或直接拒绝，
+     * 所以调用方必须再 [getSetting] 回读，界面只认回读值。
+     */
+    suspend fun setSetting(type: String, value: String): String =
+        get("""setsetting&type=$type&value=$value""")
+
+    // ------------------------------------------------------ 档位合法值（来自相机）
+
+    /** allmenu 约 222 KB，只拉一次；失败不缓存，下次再试 */
+    private var allMenuXml: String? = null
+
+    private val itemRe = Regex("<item\\b[^>]*>")
+    private val attrRe = Regex("([A-Za-z_][\\w-]*)=\"([^\"]*)\"")
+
+    /**
+     * 拉 `getinfo&type=allmenu` 并缓存。**档位的合法值一律从这儿取，不在代码里写死**——
+     * 换机身/换固件时表格会变，写死的那一刻就和相机脱钩了。
+     */
+    suspend fun loadAllMenu(): String {
+        allMenuXml?.let { return it }
+        val xml = get("getinfo&type=allmenu", timeoutMs = 25000)
+        if (xml.contains("cmd_value")) allMenuXml = xml
+        return xml
+    }
+
+    /** 某个 `cmd_type` 的全部合法 `cmd_value`（按相机发布的顺序，去重） */
+    suspend fun settingValues(type: String): List<String> {
+        val xml = loadAllMenu()
+        if (xml.isEmpty()) return emptyList()
+        val out = LinkedHashSet<String>()
+        for (m in itemRe.findAll(xml)) {
+            val attrs = attrRe.findAll(m.value).associate { it.groupValues[1] to it.groupValues[2] }
+            if (attrs["cmd_mode"] == "setsetting" && attrs["cmd_type"] == type) {
+                attrs["cmd_value"]?.let { out += it }
+            }
+        }
+        return out.toList()
+    }
+
     // ---------------------------------------------------------------- 拍摄
 
     /**

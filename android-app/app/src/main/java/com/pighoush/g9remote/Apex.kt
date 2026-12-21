@@ -43,9 +43,19 @@ object Apex {
         22.0, 25.0, 29.0, 32.0, 36.0, 40.0, 45.0, 51.0, 57.0, 64.0
     )
 
-    /** "1792/256" → 1792.0；解析不了返回 null */
-    private fun numerator(raw: String): Double? =
-        raw.substringBefore('/').trim().toDoubleOrNull()
+    /**
+     * "1792/256" → 1792.0；解析不了返回 null。
+     *
+     * 慢门要当**有符号 16 位**读：G9 长曝光（1 秒以上）会把 APEX 负数用补码报回来，
+     * 实测拨到 32 秒时 `shtrspeed` 是 `64256/256`（= -1280），4 秒是 `65024/256`（= -512）。
+     * 不转换就会把 64000 当正数，落在档位表外，界面只能吐原始编码，排序也会全乱。
+     */
+    fun signedNum(raw: String): Double? {
+        val v = raw.substringBefore('/').trim().toDoubleOrNull() ?: return null
+        return if (v > 32767) v - 65536 else v
+    }
+
+    private fun numerator(raw: String): Double? = signedNum(raw)
 
     /**
      * 快门：`1792/256` → `1/125`，`0/256` → `1"`，`-1536/256` → `60"`。
@@ -83,4 +93,16 @@ object Apex {
         val sign = if (v > 0) "+" else ""
         return sign + String.format(Locale.US, "%.1f", v)
     }
+
+    /** 可点的快门档：标称 + 要写给相机的 `分子/256` */
+    val shutterOptions: List<Pair<String, String>> by lazy {
+        SHUTTER_STOPS.mapIndexed { idx, label -> label to shutterRaw(idx) }
+    }
+
+    /**
+     * 标称档 → 写回编码，正好是 [shutter] 的逆运算：`raw = (13 - idx/3) * 256`。
+     * 实证对齐：index 18 `1/125` → `1792/256`；index 39 `1"` → `0/256`；末项 `60"` → `-1536/256`
+     * 三条都与 2026-12-21 探底读到的原值一模一样。
+     */
+    private fun shutterRaw(idx: Int): String = Math.round((TV_TOP - idx / 3.0) * 256).toString() + "/256"
 }

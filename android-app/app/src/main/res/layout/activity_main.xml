@@ -191,6 +191,32 @@
                 android:textSize="15sp" />
         </LinearLayout>
 
+        <!-- 光圈：相机 getsetting&type=focal 直接可读（Av/256 → f/N），G9 上不需要
+             像 GH6 那样去解 UDP 包头 -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="18dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.14"
+                android:shadowColor="#B3000000" android:shadowDy="1" android:shadowRadius="5" android:text="光圈" android:textColor="@color/text_secondary" android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/apertureValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:shadowColor="#B3000000"
+                android:shadowRadius="6"
+                android:text="—"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp" />
+        </LinearLayout>
+
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

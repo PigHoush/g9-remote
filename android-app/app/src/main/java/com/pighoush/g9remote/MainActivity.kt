@@ -68,6 +68,8 @@ class MainActivity : Activity() {
         val fps: Int = 0,
         val iso: String = "—",
         val shutter: String = "—",
+        /** 光圈（f/N，由 focal 的 APEX 值换算），见 [Apex] */
+        val aperture: String = "—",
         val shots: Int = 0
     )
 
@@ -129,6 +131,7 @@ class MainActivity : Activity() {
     private lateinit var modeValue: TextView
     private lateinit var isoValue: TextView
     private lateinit var shutterValue: TextView
+    private lateinit var apertureValue: TextView
     private lateinit var battValue: TextView
     private lateinit var remainValue: TextView
     private lateinit var fpsChip: TextView
@@ -189,6 +192,7 @@ class MainActivity : Activity() {
         modeValue = find(R.id.modeValue)
         isoValue = find(R.id.isoValue)
         shutterValue = find(R.id.shutterValue)
+        apertureValue = find(R.id.apertureValue)
         battValue = find(R.id.battValue)
         remainValue = find(R.id.remainValue)
         fpsChip = find(R.id.fpsChip)
@@ -315,16 +319,15 @@ class MainActivity : Activity() {
         cam: G9Client.CamState? = screen.cam,
         shots: Int = screen.shots
     ) {
-        screen = Screen(
+        // 用 copy 而不是重建：fps / iso / shutter / aperture 由各自的更新点负责，
+        // 这里只改状态机相关的字段，避免"每次 emit 就把曝光信息清成 —"（曾漏掉 aperture 的坑）
+        screen = screen.copy(
             phase = phase,
             flash = flash,
             flashError = flashError,
             maskTitle = maskTitle,
             maskHint = maskHint,
             cam = cam,
-            fps = screen.fps,
-            iso = screen.iso,
-            shutter = screen.shutter,
             shots = shots
         )
         if (flash.isNotEmpty()) showFlash(flash, flashError)
@@ -369,6 +372,7 @@ class MainActivity : Activity() {
 
         isoValue.text = s.iso.ifEmpty { "—" }
         shutterValue.text = s.shutter.ifEmpty { "—" }
+        apertureValue.text = s.aperture.ifEmpty { "—" }
 
         val lowBatt = cam != null && cam.batt.substringBefore('/').toIntOrNull() == 0
         battValue.text = cam?.batt?.ifEmpty { "—" } ?: "—"
@@ -524,6 +528,15 @@ class MainActivity : Activity() {
                 }
             }
         }
+        // 曝光读数：机身拨盘、镜头环随时会动，靠它跟上。平时 5 秒一轮，
+        // **录像中放慢到 10 秒**——别和 800ms 的状态轮询叠在一起挤相机 HTTP 栈。
+        scope.launch {
+            while (isActive) {
+                delay(if (recording) 10_000L else 5_000L)
+                if (screen.phase != Phase.READY) continue
+                runCatching { readExposure() }
+            }
+        }
         // 图传看门狗：READY 却一帧没有就重启，但两次踢流必须间隔 ≥8 秒——
         // 协议实测：3 秒内发第二次 startstream 回 err_busy，并把会话一起拖死。
         // **录像中一律不踢流**：踢流可能把正在录的一起停掉。宁可短暂没画面。
@@ -559,6 +572,8 @@ class MainActivity : Activity() {
         update(Phase.CONNECTING, maskTitle = "连接中", maskHint = "进入拍摄模式…", cam = cam)
         client.ensureRecMode { log(it) }
         client.ensureJpegQuality { log(it) }
+        // 图传档位：相机自己会停在 qvga(320×240)，不设就一直是糊的（实测）
+        client.ensureLiveViewSize { log(it) }
         cam = runCatching { client.readState() }.getOrNull()
         readExposure()
         startPreview()
@@ -566,26 +581,36 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 读一次曝光参数填顶栏（ISO / 快门）。
+     * 读一次曝光参数填顶栏（ISO / 快门 / 光圈）。
      *
-     * 实测回包长这样（2026-12-21，G9 fw3.00）：
-     *   `<camrply><result>ok</result><settingvalue iso="1600"></settingvalue></camrply>`
-     * 值是**属性**不是标签，所以按属性抓。
+     * 回包是**属性式**不是标签式（2026-12-21 探底实证，G9 fw3.00）：
+     *   `<settingvalue iso="1600"/>` / `shtrspeed="1792/256"` / `focal="1024/256"`
+     * 按 `<iso>1600</iso>` 解析永远拿不到。
      *
-     * 快门那格**原样显示** `1707/256`：这个分数的语义（分母是不是 1/x 的 x）
-     * 我只在不同档位上实测过一次，没有档位对照表之前不换算、不猜。
-     * 每次只读两次（iso / shtrspeed），**串行**——相机 HTTP 栈经不起并发。
+     * 相机上报的是 APEX 1/256 编码，显示前用 [Apex] 换算：
+     *   `shtrspeed="1792/256"` → `1/125`；`focal="1024/256"` → `f/4.0`
+     * 换算不出来（B 门、表外值）就**原样显示原始编码**，不猜。
+     *
+     * 三项**串行**读——相机 HTTP 栈经不起并发；单项约 0.3 秒，一轮不到 1 秒。
      */
     private suspend fun readExposure() {
         val isoRaw = runCatching { client.getSetting("iso") }.getOrNull().orEmpty()
         val shRaw = runCatching { client.getSetting("shtrspeed") }.getOrNull().orEmpty()
+        val apRaw = runCatching { client.getSetting("focal") }.getOrNull().orEmpty()
         val iso = attrField(isoRaw, "iso", "value")
         val sh = attrField(shRaw, "shtrspeed", "value")
-        if (iso.isEmpty() || sh.isEmpty()) log("曝光读取：iso=<${isoRaw.take(80)}> sh=<${shRaw.take(80)}>")
-        screen = screen.copy(
-            iso = if (iso.isEmpty()) screen.iso else iso.uppercase(),
-            shutter = if (sh.isEmpty()) screen.shutter else sh
-        )
+        val ap = attrField(apRaw, "focal", "value")
+        if (iso.isEmpty() || sh.isEmpty() || ap.isEmpty()) {
+            log("曝光读取：iso=<${isoRaw.take(80)}> sh=<${shRaw.take(80)}> focal=<${apRaw.take(80)}>")
+        }
+        val newIso = if (iso.isEmpty()) screen.iso else if (iso == "auto") "AUTO" else iso.uppercase()
+        val newSh = if (sh.isEmpty()) screen.shutter else Apex.shutter(sh).ifEmpty { sh }
+        val newAp = if (ap.isEmpty()) screen.aperture else Apex.aperture(ap).ifEmpty { ap }
+        // 只在**真的变了**时打一条：用来验收"机身拨盘动了，App 5 秒内跟上"，不刷屏
+        if (newIso != screen.iso || newSh != screen.shutter || newAp != screen.aperture) {
+            Log.i("G9Remote", "曝光变化 iso=$newIso 快门=$newSh 光圈=$newAp")
+        }
+        screen = screen.copy(iso = newIso, shutter = newSh, aperture = newAp)
         render()
     }
 

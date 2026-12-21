@@ -144,6 +144,23 @@ class G9Client(
         return ok
     }
 
+    /**
+     * 把图传档位拉回 `vga`（640×480）。G9 的 allmenu 里这一项只有两档：`vga` / `qvga`。
+     *
+     * 实测（2026-12-21）：App 不设它时，相机会停在 `qvga`（320×240），
+     * 画面糊一半且没人纠正。所以会话建立后显式设一次并回读。
+     * 注意它**只在推流会话里可读**——没有 startstream 时 `getsetting&type=liveviewsize`
+     * 回 `err_critical`（探底实测三次都这样），所以只能"设完回读"。
+     */
+    suspend fun ensureLiveViewSize(log: (String) -> Unit = {}): Boolean {
+        val set = get("setsetting&type=liveviewsize&value=vga")
+        delay(400)
+        val read = get("getsetting&type=liveviewsize")
+        val ok = read.contains("liveviewsize=\"vga\"")
+        log("图传档位拉 vga：set=${set.trim()}  read=${read.trim()}")
+        return ok
+    }
+
     /** 发一次快门。返回 ok **不代表拍到**，必须配合 [detectNewItems] 判定 */
     suspend fun capture(): String = get("camcmd&value=capture")
 

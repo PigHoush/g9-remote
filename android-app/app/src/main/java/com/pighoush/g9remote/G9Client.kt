@@ -136,6 +136,29 @@ class G9Client(
     suspend fun setSetting(type: String, value: String): String =
         get("""setsetting&type=$type&value=$value""")
 
+    /**
+     * **只读探底**：对一串 `cmd_type` 各发一次 `getsetting`，把原始回包收回来。
+     *
+     * 存在的理由：allmenu 给的是"菜单项枚举"（相机永远列全集），不等于这台机身真正能读能写的子集
+     * ——实测 iso 里赫然列着 1250，而写 1250 会被吸附到 1600。想知道哪些真能读，只能一个个读一次。
+     *
+     * 约定：**只读不写**。这里绝不碰 `setsetting`，避免把用户的相机设置搅乱。
+     * 每个 type 之间留 [gapMs]，相机对陌生 type 可能直接断连，密了容易连累后面的。
+     */
+    suspend fun probeReadable(
+        types: List<String>,
+        gapMs: Long = 260,
+        perTimeoutMs: Int = 4000
+    ): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>(types.size)
+        for (t in types) {
+            val raw = get("getsetting&type=$t", timeoutMs = perTimeoutMs)
+            out += t to raw
+            if (gapMs > 0) delay(gapMs)
+        }
+        return out
+    }
+
     // ------------------------------------------------------ 档位合法值（来自相机）
 
     /** allmenu 约 222 KB，只拉一次；失败不缓存，下次再试 */
@@ -236,7 +259,10 @@ class G9Client(
         val progressTime: String = "",  // 录像已录秒数（纯数字，标定：真实 24s ↔ 自报 24）；停止后回到 "0"
         // 相机自己报的余量：照片还能拍几张 / 视频还能录几秒。rec 模式下才有值。
         val remain: String = "",
-        val videoRemain: String = ""
+        val videoRemain: String = "",
+        // 机内温度提示（low / high …）与固件版本，都直接来自 getstate，不改写含义
+        val temperature: String = "",
+        val firmware: String = ""
     ) {
         /** 是否真在录：只看 `progress_time > 0`。`rec` 字段 recstop 后仍是 on，不可作判据。 */
         val recActive: Boolean get() = (progressTime.toIntOrNull() ?: 0) > 0
@@ -253,7 +279,9 @@ class G9Client(
             recording = pickField(xml, "rec") == "on",
             progressTime = pickField(xml, "progress_time"),
             remain = pickField(xml, "remaincapacity"),
-            videoRemain = pickField(xml, "video_remaincapacity")
+            videoRemain = pickField(xml, "video_remaincapacity"),
+            temperature = pickField(xml, "temperature"),
+            firmware = pickField(xml, "version")
         )
     }
 

@@ -117,6 +117,7 @@ class MainActivity : Activity() {
     private var frameW = 0
     private var frameH = 0
     /** 展开 ⚙ 才显示 fps / 卡状态这类次要读数 */
+    /** 拍摄参数面板（点 ⚙）开着没有。诊断面板（长按 ⚙）不算——它不该触发档位轮询与学习 */
     private var moreOpen = false
 
     private lateinit var preview: ImageView
@@ -147,6 +148,10 @@ class MainActivity : Activity() {
     private lateinit var noticeOk: TextView
     private lateinit var flashBar: TextView
     private lateinit var diagPanel: View
+    /** 拍摄参数面板（点 ⚙）。和 [diagPanel]（长按 ⚙）互斥显示 */
+    private lateinit var gearPanel: View
+    private lateinit var gearState: TextView
+    private lateinit var gearPageBtn: TextView
     private lateinit var hostField: EditText
     private lateinit var shutterBtn: View
     private lateinit var recBtn: ImageView
@@ -208,6 +213,9 @@ class MainActivity : Activity() {
         noticeOk = find(R.id.noticeOk)
         flashBar = find(R.id.flashBar)
         diagPanel = find(R.id.diagPanel)
+        gearPanel = find(R.id.gearPanel)
+        gearState = find(R.id.gearState)
+        gearPageBtn = find(R.id.gearPageBtn)
         gearRows = find(R.id.gearRows)
         hostField = find(R.id.hostField)
         shutterBtn = find(R.id.shutterBtn)
@@ -260,15 +268,41 @@ class MainActivity : Activity() {
         galleryBtn.setOnClickListener { openGallery() }
         noticeOk.setOnClickListener { noticeBar.visibility = View.GONE }
 
+        // 点 ⚙ = 拍摄参数面板。拍摄时要改的东西全在这儿，连接诊断不占这个位置。
         find<View>(R.id.moreBtn).setOnClickListener {
-            moreOpen = !moreOpen
-            diagPanel.visibility = if (moreOpen) View.VISIBLE else View.GONE
-            fpsChip.visibility = if (moreOpen) View.VISIBLE else View.GONE
-            cardChip.visibility = if (moreOpen) View.VISIBLE else View.GONE
-            if (moreOpen) openGear()
+            val open = !moreOpen
+            moreOpen = open
+            gearPanel.visibility = if (open) View.VISIBLE else View.GONE
+            diagPanel.visibility = View.GONE
+            fpsChip.visibility = if (open) View.VISIBLE else View.GONE
+            cardChip.visibility = if (open) View.VISIBLE else View.GONE
+            if (open) openGear()
+        }
+        // 长按 ⚙ = 连接诊断面板（IP / 连接 / 完整 / 日志）。拍摄时根本不用打开它。
+        find<View>(R.id.moreBtn).setOnLongClickListener {
+            val open = diagPanel.visibility != View.VISIBLE
+            diagPanel.visibility = if (open) View.VISIBLE else View.GONE
+            moreOpen = false
+            gearPanel.visibility = View.GONE
+            true
         }
         find<View>(R.id.logBtn).setOnClickListener {
             logPanel.visibility = if (logPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        // 长按「日志」= 只读探底：把 allmenu 里的 cmd_type 各读一次，看这台机身真能读出哪些项。
+        // 藏在诊断面板的日志键上，因为它本身就是诊断动作。
+        find<View>(R.id.logBtn).setOnLongClickListener {
+            probeGearTypes()
+            true
+        }
+        // 分页：常用 5 行 ⇄ 更多 5 行。不做纵向滚动——横滑条和外层竖向滚动会抢手势。
+        // 切页必须先量一遍新页的当前值，否则新页没有"哪一档现在是选中的"，看着像全空
+        gearPageBtn.setOnClickListener {
+            gearPage = 1 - gearPage
+            scope.launch {
+                runCatching { refreshGearValues() }
+                buildGear()
+            }
         }
         find<View>(R.id.connectBtn).setOnClickListener {
             client.host = hostField.text.toString().trim().ifEmpty { G9Client.DEFAULT_HOST }
@@ -616,7 +650,7 @@ class MainActivity : Activity() {
         if (moreOpen) {
             val wbNow = attrField(runCatching { client.getSetting("whitebalance") }.getOrNull().orEmpty(), "whitebalance", "value")
             if (wbNow.isNotEmpty()) {
-                gearWb = wbNow
+                gearValues["whitebalance"] = wbNow
                 if (gearStore.learn("whitebalance", wbNow)) learned = true
             }
         }
@@ -657,11 +691,109 @@ class MainActivity : Activity() {
     //   ③ 相机吸附或被拒，就明说"相机选了 X 不是 Y"，不假装写成功。
 
     private lateinit var gearRows: LinearLayout
-    private var gearIso = ""
-    private var gearShutter = ""
-    private var gearWb = ""
-    private var gearEv = ""
     private var gearBusy = false
+
+    /** 当前行的值（全部是回读值），键 = cmd_type */
+    private val gearValues = HashMap<String, String>()
+    /** 只读项：EV（相机不接受写入） */
+    private var gearEv = ""
+    /** 0 = 常用页，1 = 更多页。不做纵向滚动：横滑条和外层竖向滚动会抢手势 */
+    private var gearPage = 0
+
+    /** 常用页：拍摄时最常动的五项 */
+    private val gearPage0 = listOf("iso", "shtrspeed", "whitebalance", "focusmode", "lightmetering")
+    /** 更多页：一次设定好就不常改的五项 */
+    private val gearPage1 = listOf("afmode", "drivemode", "aspectratio", "colormode", "quality")
+
+    private fun gearTypes(): List<String> = if (gearPage == 0) gearPage0 else gearPage1
+
+    private fun gearTitle(type: String): String = when (type) {
+        "iso" -> "ISO"
+        "shtrspeed" -> "快门"
+        "whitebalance" -> "白平衡"
+        "focusmode" -> "对焦"
+        "lightmetering" -> "测光"
+        "afmode" -> "AF区域"
+        "drivemode" -> "驱动"
+        "aspectratio" -> "画幅"
+        "colormode" -> "照片风格"
+        "quality" -> "画质"
+        else -> type
+    }
+
+    /**
+     * 协议值 → 界面文案。**这只是翻译，不是档位表**——值本身一律由相机给出，
+     * 这里只负责把 `lightmetering` 的 `multi` 显示成「多点」。
+     */
+    private fun gearLabelOf(type: String, v: String): String = when (type) {
+        "focusmode" -> when (v) {
+            "afs" -> "AFS"; "aff" -> "AFF"; "afc" -> "AFC"; "mf" -> "MF"; else -> v
+        }
+        "lightmetering" -> when (v) {
+            "multi" -> "多点"; "center" -> "中央"; "spot" -> "点测"; "highlight" -> "高光"; else -> v
+        }
+        "afmode" -> when (v) {
+            "auto_recognize" -> "识别"; "aftracking" -> "追踪"; "225area" -> "225区"
+            "custom_multi" -> "多区"; "1area" -> "1区"; "pinpoint" -> "精准"; else -> v
+        }
+        "drivemode" -> when (v) {
+            "normal" -> "单张"; "burst_1" -> "连拍1"; "burst_2" -> "连拍2"
+            "6k4k_photo" -> "6K/4K"; "focusselect" -> "对焦选择"
+            "selftimer" -> "自拍"; "stopmotion_interval" -> "定格/间隔"; else -> v
+        }
+        "colormode" -> when (v) {
+            "standard" -> "标准"; "vivid" -> "鲜艳"; "natural" -> "自然"; "bw" -> "黑白"
+            "l_bw" -> "L黑白"; "l_bw_d" -> "L黑白D"; "scenery" -> "风景"; "portrait" -> "人像"
+            "custom1" -> "自定义1"; "custom2" -> "自定义2"; "custom3" -> "自定义3"; "custom4" -> "自定义4"
+            "cinelike_d" -> "Cine-D"; "cinelike_v" -> "Cine-V"; "hlg" -> "HLG"; "vlog_gamma" -> "V-Log"
+            else -> v
+        }
+        "quality" -> when (v) {
+            "fine" -> "精细"; "standard" -> "标准"; "raw_fine" -> "RAW+精细"
+            "raw_standard" -> "RAW+标准"; "raw" -> "RAW"
+            "mpo_fine" -> "MPO精细"; "mpo_standard" -> "MPO标准"; else -> v
+        }
+        "iso" -> isoLabel(v)
+        "shtrspeed" -> Apex.shutter(v).ifEmpty { v }
+        "whitebalance" -> wbLabel(v)
+        "aspectratio" -> v.replace(":", " : ")
+        else -> v
+    }
+
+    /** allmenu 里某个 type 的原始顺序，按 type 缓存（229KB XML 不能每次重建都正则扫五遍） */
+    private val menuOrderCache = HashMap<String, List<String>>()
+    private suspend fun menuOrder(type: String): List<String> =
+        menuOrderCache[type] ?: runCatching { client.settingValues(type) }
+            .getOrElse { emptyList() }
+            .also { if (it.isNotEmpty()) menuOrderCache[type] = it }
+
+    /**
+     * 某个 type 的可选值 —— **顺序必须稳定，点一颗 chip 不能让它自己换位置**。
+     *
+     * 乱序是怎么来的：台账对非 iso/快门 的 type 按字典序排（`1area` < `225area` < `aftracking`），
+     * 所以某颗 chip 一旦被点、被 `learn()` 记进台账，它就从 allmenu 的原位跳到台账那一段，
+     * 用户看到的就是"点完自己挪了"。教训：**排序规则本身在变，界面就不该按排序结果排。**
+     *
+     * 现在的口径：
+     *  · iso / 快门 —— 只认台账（allmenu 的 iso 是全集，含 1250 这类机身根本没有的档）
+     *  · 其余 —— **以 allmenu 顺序为基准**（相机自己发布的菜单顺序，天然固定），
+     *    台账里 allmenu 没列到的追加末尾（学习只是补全，不改顺序）
+     */
+    private suspend fun gearOptions(type: String): List<Pair<String, String>> {
+        val learned = gearStore.list(type)
+        val ordered = LinkedHashSet<String>()
+        when (type) {
+            "iso", "shtrspeed" -> {
+                ordered += learned
+            }
+            else -> {
+                ordered += menuOrder(type)
+                ordered += learned
+            }
+        }
+        gearValues[type]?.takeIf { it.isNotEmpty() }?.let { ordered += it }
+        return ordered.map { gearLabelOf(type, it) to it }
+    }
 
     /** 已提示过的快门外表外编码，避免每次重建面板都刷同一句日志 */
     private var unknownShutterNote = ""
@@ -690,9 +822,15 @@ class MainActivity : Activity() {
     }
 
     private suspend fun refreshGearValues() {
-        gearIso = attrField(runCatching { client.getSetting("iso") }.getOrNull().orEmpty(), "iso", "value")
-        gearShutter = attrField(runCatching { client.getSetting("shtrspeed") }.getOrNull().orEmpty(), "shtrspeed", "value")
-        gearWb = attrField(runCatching { client.getSetting("whitebalance") }.getOrNull().orEmpty(), "whitebalance", "value")
+        // 只读**当前页**的项：两页各 5 项，一起读就是每秒 10 个请求，拨盘时太重
+        for (t in gearTypes()) {
+            val v = attrField(runCatching { client.getSetting(t) }.getOrNull().orEmpty(), t, "value")
+            if (v.isNotEmpty()) {
+                gearValues[t] = v
+                // 读到的就是相机真有的：进台账
+                gearStore.learn(t, v)
+            }
+        }
         gearEv = attrField(runCatching { client.getSetting("exposure") }.getOrNull().orEmpty(), "exposure", "value")
     }
 
@@ -704,25 +842,46 @@ class MainActivity : Activity() {
         val ready = screen.phase == Phase.READY
         val locked = gearBusy || !ready || recording || screen.cam?.recActive == true
 
-        // 档位表一律来自台账（相机读回来的真值）。allmenu 只是"菜单项枚举"，
-        // 和"这台机器能写哪些值"不是一回事，所以不再当数据源用。
-        // 快门表外编码（目前只见到 16384/256 一种，含义未确认，可能是 T 门标志位）
-        // 不往界面上甩原始码，免得看着像乱码；原始值仍留在台账里，哪天认出来了直接用
-        val shOptions = gearStore.list("shtrspeed").mapNotNull { raw ->
-            val label = Apex.shutter(raw)
-            if (label.isEmpty()) {
-                if (unknownShutterNote != raw) {
-                    unknownShutterNote = raw
-                    log("快门：遇到表外编码 $raw，已从档位行跳过（含义未确认）")
+        for (type in gearTypes()) {
+            val all = gearOptions(type)
+            val opts = if (type == "shtrspeed") {
+                // 快门表外编码（目前只见到 16384/256 一种，含义未确认，可能是 T 门标志）
+                // 不往界面上甩原始码，免得看着像乱码；原始值仍在台账里
+                all.filter { Apex.shutter(it.second).isNotEmpty() }.also {
+                    if (it.size != all.size && unknownShutterNote != type) {
+                        unknownShutterNote = type
+                        log("快门：档位行已跳过表外编码（含义未确认）")
+                    }
                 }
-                null
-            } else label to raw
+            } else {
+                all
+            }
+            addGearRow(gearTitle(type), opts, gearValues[type].orEmpty(), type, locked)
         }
-        addGearRow("ISO", gearStore.list("iso").map { isoLabel(it) to it }, gearIso, "iso", locked)
-        addGearRow("快门", shOptions, gearShutter, "shtrspeed", locked)
-        addGearRow("白平衡", gearStore.list("whitebalance").map { wbLabel(it) to it }, gearWb, "whitebalance", locked)
-        addGearReadonly("EV", Apex.ev(gearEv).ifEmpty { gearEv }, "相机不接受 EV 写入")
         restoreGearScroll(keepScroll)
+        renderGearChrome()
+    }
+
+    /** 状态行 + 分页按钮：每次重建都跟着刷新，因为面板高度变了 */
+    private fun renderGearChrome() {
+        gearPageBtn.text = if (gearPage == 0) "更多参数 ▸" else "‹ 常用参数"
+        val st = screen.cam
+        val parts = ArrayList<String>()
+        Apex.ev(gearEv).ifEmpty { gearEv }.takeIf { it.isNotEmpty() }?.let { parts += "EV $it（只读）" }
+        st?.let { c ->
+            if (c.remain.isNotEmpty()) parts += "${c.remain} 张"
+            if (c.videoRemain.isNotEmpty()) parts += "视频 ${hms(c.videoRemain)}"
+            val sd = when (c.sd) {
+                "write_enable" -> "SD 可写"
+                "write_protect" -> "SD 写保护"
+                "no_card" -> "无卡"
+                else -> c.sd.ifEmpty { "" }
+            }
+            if (sd.isNotEmpty()) parts += sd
+            c.temperature.takeIf { it.isNotEmpty() }?.let { parts += "温度 " + if (it == "low") "低" else it }
+            c.firmware.takeIf { it.isNotEmpty() }?.let { parts += it }
+        }
+        gearState.text = if (parts.isEmpty()) "状态未知" else parts.joinToString("  ·  ")
     }
 
     /** 按 cmdType 收集各行横向滚动位置 */
@@ -814,6 +973,9 @@ class MainActivity : Activity() {
         strip.setPadding(0, 0, dp(18), 0)
         row.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
+            // 右端渐隐：视觉上明确"这行还能往右滑"，比硬切在圆角边缘干净
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(24))
             tag = cmdType   // 重建时按这个把横滑位置放回去
             addView(strip)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -912,12 +1074,7 @@ class MainActivity : Activity() {
     }
 
     /** 回读值转成屏幕上的说法（相机吸附加提示时用，不能把原始编码甩给用户） */
-    private fun gearShow(type: String, raw: String): String = when (type) {
-        "iso" -> isoLabel(raw)
-        "shtrspeed" -> Apex.shutter(raw).ifEmpty { raw }
-        "whitebalance" -> wbLabel(raw)
-        else -> raw
-    }
+    private fun gearShow(type: String, raw: String): String = gearLabelOf(type, raw)
 
     private fun startPreview(force: Boolean = false) {
         // 已在推流就别再起：两个 startLiveView 抢 49152 会 EADDRINUSE，图传直接死
@@ -1297,6 +1454,75 @@ class MainActivity : Activity() {
         Log.i("G9Remote", line)
         logView.append("${clock.format(Date())}  $line\n")
         logPanel.post { logPanel.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    /**
+     * **只读探底**：把 allmenu 里出现过的 `cmd_type` 各读一次，判断这台机身真正能读出值的项。
+     *
+     * 为什么需要它：allmenu 是"菜单项枚举"，相机永远列全集，不代表这台机身能读能写
+     * ——实测 allmenu 的 iso 列表里赫然有 1250，而写 1250 会被吸附到 1600。
+     * 想知道哪些项真能上界面，只能一个个读一次。
+     *
+     * **只读不写**：全程没有 `setsetting`，不会动用户的相机设置。
+     * 触发方式是长按 ⚙（藏在开发者手势里，不占界面）。
+     */
+    private val probeTypes = listOf(
+        "iso", "shtrspeed", "focal", "fnumber", "lens", "exposure",
+        "whitebalance", "lightmetering", "focusmode", "afmode", "drivemode",
+        "colormode", "creativectrl", "filter_setting", "pictsize", "pictsize_burstspeed",
+        "quality", "aspectratio", "4kcrop", "flash", "peaking", "touch_type",
+        "liveviewsize", "recmode", "videoformat", "videoquality", "prerec",
+        "bracket", "bracket_exposure_sequence", "bracket_exposure_shoot_type",
+        "bracket_exposure_step", "bracket_focal_shoot_num",
+        "bracket_focus_sequence", "bracket_focus_shoot_num", "bracket_focus_step",
+        "hrs_is_mode", "hrs_pictsize", "hrs_quality", "hrs_simul_rec", "hrs_wait_time"
+    )
+
+    private var probeRunning = false
+
+    private fun probeGearTypes() {
+        if (probeRunning) {
+            showFlash("探底还在跑，等它跑完", true)
+            return
+        }
+        if (screen.phase != Phase.READY) {
+            showFlash("先连上相机再探底", true)
+            return
+        }
+        probeRunning = true
+        scope.launch {
+            log("探底开始：${probeTypes.size} 项，只读不写")
+            showFlash("探底中… ${probeTypes.size} 项，约 20 秒", false)
+            val res = runCatching { client.probeReadable(probeTypes) }.getOrElse { emptyList() }
+            var readable = 0
+            var rejected = 0
+            for ((type, raw) in res) {
+                val one = raw.replace(Regex("\\s+"), " ").trim()
+                val value = attrField(one, type, "value")
+                val verdict = when {
+                    one.startsWith("ERR:") -> "TIMEOUT ${one.take(40)}"
+                    one.contains("<result>ok</result>") && value.isNotEmpty() -> {
+                        readable++
+                        "OK value=$value"
+                    }
+                    one.contains("<result>ok</result>") -> {
+                        readable++
+                        "OK value=(空) len=${one.length}"
+                    }
+                    else -> {
+                        rejected++
+                        "REJ ${one.take(60)}"
+                    }
+                }
+                Log.i("G9Remote", "PROBE $type :: $verdict")
+                log("探底 $type → $verdict")
+            }
+            val tail = "探底完成：可读 $readable / ${res.size}，被拒 $rejected（完整结果看 logcat PROBE 行）"
+            Log.i("G9Remote", "PROBE-DONE $tail")
+            log(tail)
+            showFlash(tail, false)
+            probeRunning = false
+        }
     }
 
     private fun immersive() {

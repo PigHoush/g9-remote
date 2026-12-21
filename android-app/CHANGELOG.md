@@ -9,6 +9,111 @@
 
 ---
 
+## v1.12.2（2026-12-22）
+
+修「点一颗 chip，它自己换位置」。用户报："点击常用参数里面，点击具体按钮之后会变位置"。
+
+### 根因：排序规则本身在变，界面就不该按排序结果排
+`GearStore.list()` 对非 `iso` / `shtrspeed` 的 type 用**字典序**（`1area` < `225area` < `aftracking`）。
+而 `gearOptions()` 又把台账排在 allmenu 前面。于是某颗 chip 一旦被点、被 `learn()` 记进台账，
+它就从 allmenu 的原位跳到台账那一段——AF区域行实测：点「225区」后，它从第 4 位跳到第 2 位。
+**台账是用来"记住有哪些值"的，不是用来"决定谁排前面"的。**
+
+### 顺带查出一个铁律违例
+ISO 行原来也是 `台账 + allmenu` 两段拼接，所以 allmenu 里那批机身根本没有的档
+（`i_iso`、100/125/160/250/320…）被拼进了 ISO 行，显示成 `AUTO 200 400 800 1600 3200 6400 12800 25600 | iISO 100 125 160 250 320 …`。
+这直接违反"档位只认相机读回值"。本次一并修掉。
+
+### 改法
+```kotlin
+when (type) {
+    "iso", "shtrspeed" -> ordered += learned        // 只认台账：allmenu 的 iso 是全集，含假档
+    else -> { ordered += menuOrder(type); ordered += learned }   // allmenu 顺序为基准，台账只补全
+}
+```
+- **allmenu 顺序 = 相机自己发布的菜单顺序，天然固定**，点谁都不动位置。
+- 台账里 allmenu 没列到的值追加末尾——学习只是补全，不改顺序。
+- 新增 `menuOrder()` 按 type 缓存 allmenu 结果：229KB XML 不能每次重建都正则扫五遍（拨盘时 800ms 重建一次）。
+- 顺手把 `buildGear()` 里快门过滤那个分支从"调两次 `gearOptions`"改成调一次。
+
+### 验收（真机）
+- ISO 行回到 9 档：`AUTO 200 400 800 1600 3200 6400 12800 25600`，allmenu 假档不再出现。
+- 白平衡行改为相机菜单顺序（自动/自动冷/自动暖/日光/阴天/阴影/白炽灯/闪光灯/自定义…），比字典序合理。
+- 点「AFC」→ `档位 对焦 写 afc → 回读 afs`，**对焦行四颗 chip 位置完全没动**，AFS 仍高亮，
+  flash 如实报 `对焦：相机把 AFC 改成了 AFS`（相机拒绝，不假装成功）。
+- versionCode 29 / versionName 1.12.2。
+
+---
+
+## v1.12.1（2026-12-22）
+
+版面重构。起因是用户一句「你觉得这个版面可以这么加交互逻辑合理吗？还是说做个其他参数调节可以做个二级菜单？
+另外直方图，声音电平也做进去」，随后又明确「直方图，声音电平不做了，但是版面得优化」。
+所以这版只做版面，不加图表。
+
+### 乱在哪
+原来点 ⚙ 弹出来的是一个面板，里面同时塞着 **IP、连接/完整/日志、日志区、四条档位行**。
+拍摄时根本不需要看见 IP 和连接按钮，这才是"版面乱"的真正来源——不是行数不够。
+
+### 改法（拆 + 分页 + 状态行）
+- **拆两个面板**：点 ⚙ = 拍摄参数面板 `gearPanel`；**长按 ⚙** = 连接诊断面板 `diagPanel`
+  （只留 IP、连接、完整、日志、日志区）。探底从"长按 ⚙"挪到"长按日志键"——它本来就是诊断动作。
+- **两层分页，不做纵向滚动**：一屏塞不下 10 行，但纵向滚动会和每行里的横滑条抢手势。
+  所以分页：**常用 5 行**（ISO / 快门 / 白平衡 / 对焦 / 测光）⇄ **更多 5 行**
+  （AF区域 / 驱动 / 画幅 / 照片风格 / 画质），右下角一颗 `更多参数 ▸` / `‹ 常用参数` 切换。
+- **顶部只读状态行**：`EV 0.0（只读） · 5125 张 · 视频 00:29:59 · SD 可写 · 温度 低 · V3.00`。
+  EV 从原来单独占一行改成并进状态行——它只读，占一整行太浪费。
+- **面板宽 680dp**（1870px）。先做 760dp，真机截图发现右缘压住右侧竖排按钮（按钮从 x=2147px 起），
+  居中后右缘落在 2105px，留 42px 间隙。
+- **每行右端加渐隐**（`isHorizontalFadingEdgeEnabled` + 24dp 淡出），比 chip 硬切在面板圆角上干净。
+
+### 新档位行的数据来源（这条是分寸）
+**台账在前、allmenu 候选在后**：
+```kotlin
+ordered += gearStore.list(type)                                   // 真读回来过的
+ordered += client.settingValues(type)                             // 菜单项枚举
+```
+allmenu 只是"这台机身发布的菜单项"，不代表每项都能写；所以点下去照样**只认回读**，
+被吸附或被拒会在 flash 上明说。台账攒久了，排前面的就是这台机器真有的那几档。
+`labelFor()` 只做协议值 → 中文的**翻译**（`multi`→多点、`normal`→单张），**不是档位表**，不参与"有没有这一档"的判断。
+
+### 踩到的两个坑
+1. **切页后整页没有高亮**：`gearPageBtn` 只调 `buildGear()` 没调 `refreshGearValues()`，
+   新页的"当前值"是空的，看着像所有档位都没选中。改成先量再搭。
+2. **只读当前页**：两页各 5 项，一起读就是每秒 10 个 `getsetting`，拨盘时太重。`refreshGearValues()` 只遍历 `gearTypes()`。
+
+### 验收（真机）
+- 面板与右侧三颗按钮不再重叠；一屏正好放下状态行 + 5 行 + 分页按钮，无需滚动。
+- 第 2 页五项高亮与探底值完全吻合：AF区域 `1area`、驱动 `normal`、画幅 `4:3`、照片风格 `standard`、画质 `fine`。
+- 写入链路实测：点「225区」→ logcat `档位 AF区域 写 225area → 回读 225area｜set=<result>ok</result>`，
+  chip 高亮跟着移动，flash 提示 `AF区域 → 225区`。
+- versionCode 28 / versionName 1.12.1（`dumpsys package` 核对）。
+
+---
+
+## v1.12.0（2026-12-22）
+
+只读探底：先搞清楚"这台机身在非官方客户端下到底能读出哪些项"，再决定界面放什么。
+不写相机、不猜表，纯 `getsetting` 扫一遍。
+
+### 做了什么
+- `G9Client.probeReadable(types, gapMs = 260, perTimeoutMs = 4000)`：逐项 `getsetting`，
+  标好 `OK / REJ / TIMEOUT`，收尾汇总。**只读，绝不 `setsetting`。**
+- `MainActivity` 加 `probeTypes`（40 项）+ `probeGearTypes()`，结果写 `PROBE <type> :: OK value=<v>`
+  与 `REJ <原始回包>` 到 logcat，再做一次 flash 汇总。
+
+### 结果
+**40 项里 36 项可读**，4 项被拒（`err_critical`）：`fnumber`、`lens`、`recmode`、`bracket_focus_shoot_num`。
+可读项里对界面有价值的一批：`focusmode`、`lightmetering`、`afmode`、`drivemode`、`aspectratio`、
+`colormode`、`quality`、`pictsize`、`peaking`、`flash`、`videoformat`、`videoquality`、`prerec`。
+
+### 顺带确认的边界
+- `capability` 全文没有任何 audio / sound / mic 字段；图传 UDP 帧全是纯 JPEG（`FFD8…FFD9`），**无音频轨**
+  → **声音电平这条做不到**，不是"没做"而是"相机不给"。
+- 因此直方图与声音电平两项一起否掉（用户最终决定），本轮不碰。
+
+---
+
 ## v1.11.2（2026-12-22）
 
 档位行不再溢出面板。起因是我误报"末位 chip 被切边是 bug"，用户让我按建议修，

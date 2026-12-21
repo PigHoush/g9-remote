@@ -493,14 +493,7 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
-        <!-- 档位：一行一个参数，档位条横向滑动。值全部来自相机自己的 allmenu，
-             点一下写、写完回读，只显示相机回读出来的那一档。内容由 MainActivity 动态生成。 -->
-        <LinearLayout
-            android:id="@+id/gearRows"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:orientation="vertical" />
+        <!-- 档位行已挪到 gearPanel（点 ⚙ 那个），这里只留连接与日志 —— 诊断和拍摄不该挤在一个面板里 -->
 
         <ScrollView
             android:id="@+id/logPanel"
@@ -517,6 +510,50 @@
                 android:textIsSelectable="true"
                 android:textSize="11sp" />
         </ScrollView>
+    </LinearLayout>
+
+    <!-- 拍摄参数：点 ⚙ 展开。宽度 680dp（1870px）：右侧竖排按钮从 x=2147px 起，
+         居中后面板右缘落在 2105px，留 42px 间隙不压按钮。 -->
+    <LinearLayout
+        android:id="@+id/gearPanel"
+        android:layout_width="680dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="64dp"
+        android:background="@drawable/bg_panel"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:visibility="gone">
+
+        <!-- 只读状态：剩余张数 / SD 状态 / 温度 / 固件版本。全部来自 getstate，不额外发请求 -->
+        <TextView
+            android:id="@+id/gearState"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="@color/text_tertiary"
+            android:textSize="11sp" />
+
+        <!-- 档位：一行一个参数，档位条横向滑动。值来自相机读回的台账，点一下写、写完回读 -->
+        <LinearLayout
+            android:id="@+id/gearRows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="vertical" />
+
+        <!-- 分页：常用 5 行 / 更多 5 行。不做垂直滚动，避免横滑条与纵向手势打架 -->
+        <TextView
+            android:id="@+id/gearPageBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="30dp"
+            android:layout_gravity="end"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_chip"
+            android:gravity="center"
+            android:paddingHorizontal="14dp"
+            android:text="更多参数 ▸"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
     </LinearLayout>
 
     <!-- 异常遮罩：整块盖住，标题说「现在怎么了」，下面一句「你该怎么办」 -->

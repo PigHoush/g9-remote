@@ -333,36 +333,25 @@
             android:textSize="13sp" />
     </LinearLayout>
 
-    <!-- ================= 右侧竖排操作列：相册 / 录像（再点即停）/ 拍照 =================
-         三项拍摄操作统一收到右手边一列（横屏右手握持时拇指够得到）：
-           上 相册 → 中 录像（录制中变白色方块，再点一下就是停）→ 下 拍照（最常用放最低）
-         **一排三等大圆、同一中轴**：全部 56dp、间距 14dp、容器 center_horizontal。
+    <!-- ================= 右侧竖排操作列：录制 / 拍照 / 相册 =================
+         用户定稿顺序（v1.9.2）：上 录制 → 中 拍照 → 下 相册。
+         整列**垂直居中**（不再贴底，贴底会让人以为下面还有东西）：end|center_vertical。
+         **一排三等大圆、同一中轴、等间距**：全部 56dp、间距 14dp、容器 center_horizontal。
          拍照不靠"更大"抢戏，靠白色细环（bg_shutter）与其他两颗区分层级。 -->
     <LinearLayout
         android:id="@+id/actionColumn"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="end|bottom"
+        android:layout_gravity="end|center_vertical"
         android:layout_marginEnd="14dp"
-        android:layout_marginBottom="72dp"
         android:gravity="center_horizontal"
         android:orientation="vertical">
 
-        <ImageView
-            android:id="@+id/galleryBtn"
-            android:layout_width="56dp"
-            android:layout_height="56dp"
-            android:background="@drawable/bg_circle"
-            android:contentDescription="卡上文件"
-            android:padding="15dp"
-            android:src="@drawable/ic_gallery" />
-
-        <!-- 录像 / 停止 同一个键：没录时红点=开始，录中白方块=停止 -->
+        <!-- 录制 / 停止 同一个键：没录时红点=开始，录中白方块=停止 -->
         <ImageView
             android:id="@+id/recBtn"
             android:layout_width="56dp"
             android:layout_height="56dp"
-            android:layout_marginTop="14dp"
             android:background="@drawable/bg_circle_red"
             android:contentDescription="开始录像"
             android:padding="15dp"
@@ -375,6 +364,16 @@
             android:layout_height="56dp"
             android:layout_marginTop="14dp"
             android:background="@drawable/bg_shutter" />
+
+        <ImageView
+            android:id="@+id/galleryBtn"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_circle"
+            android:contentDescription="卡上文件"
+            android:padding="15dp"
+            android:src="@drawable/ic_gallery" />
     </LinearLayout>
 
     <!-- 提示条：录像是「在别处结束的」才出现，直到点「知道了」或下次开录 -->

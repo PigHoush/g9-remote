@@ -1,0 +1,21 @@
+# Android / Gradle
+android-app/build/
+android-app/.gradle/
+android-app/local.properties
+android-app/app/build/
+*.apk
+*.iml
+.idea/
+.gradle/
+
+# 本机私有资料：不进公开仓库
+# verify/ 是拿真机拍的验收截图（含个人环境画面）
+# probe/  是整机 allmenu / capability 原始 dump
+verify/
+probe/
+_protocol-keep/
+*.bak-*
+
+# 系统杂项
+Thumbs.db
+.DS_Store

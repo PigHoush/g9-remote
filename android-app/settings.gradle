@@ -1,0 +1,2 @@
+rootProject.name = "G9Remote"
+include ':app'

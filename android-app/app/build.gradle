@@ -1,0 +1,40 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+    namespace 'com.pighoush.g9remote'
+    compileSdk 33
+    buildToolsVersion '33.0.2'
+
+    defaultConfig {
+        applicationId "com.pighoush.g9remote"
+        minSdk 24
+        targetSdk 33
+        // 版本纪元：1.x = 现行产品线（协议层保留、应用层重写后的基线）
+        versionCode 8
+        versionName "1.3.0"
+    }
+
+    buildTypes {
+        release { minifyEnabled false }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+}
+
+dependencies {
+    // 只用协程；不引 appcompat / compose，原生 Activity 够用且构建快
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+}
+
+
+
+
+
+
+
+

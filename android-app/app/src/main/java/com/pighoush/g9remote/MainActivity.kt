@@ -532,9 +532,11 @@ class MainActivity : Activity() {
         // **录像中放慢到 10 秒**——别和 800ms 的状态轮询叠在一起挤相机 HTTP 栈。
         scope.launch {
             while (isActive) {
-                delay(if (recording) 10_000L else 5_000L)
-                if (screen.phase != Phase.READY) continue
-                runCatching { readExposure() }
+                // delay 放在**读之后**：周期 = 读耗时(实测 104ms) + 等待，才和"几秒一刷"的直觉一致
+                if (screen.phase == Phase.READY) runCatching { readExposure() }
+                // 平时 1s（实测三项一轮只要 ~112ms，周期≈1.1s，拨盘一动就跟着变）；
+                // 录像中 2s——录像时相机在写卡，读太密会互相拖
+                delay(if (recording) 2_000L else 1_000L)
             }
         }
         // 图传看门狗：READY 却一帧没有就重启，但两次踢流必须间隔 ≥8 秒——
@@ -591,9 +593,10 @@ class MainActivity : Activity() {
      *   `shtrspeed="1792/256"` → `1/125`；`focal="1024/256"` → `f/4.0`
      * 换算不出来（B 门、表外值）就**原样显示原始编码**，不猜。
      *
-     * 三项**串行**读——相机 HTTP 栈经不起并发；单项约 0.3 秒，一轮不到 1 秒。
+     * 三项**串行**读——相机 HTTP 栈经不起并发；实测三项一轮 104–112ms（2026-12-21 计时）。
      */
     private suspend fun readExposure() {
+        val t0 = System.currentTimeMillis()
         val isoRaw = runCatching { client.getSetting("iso") }.getOrNull().orEmpty()
         val shRaw = runCatching { client.getSetting("shtrspeed") }.getOrNull().orEmpty()
         val apRaw = runCatching { client.getSetting("focal") }.getOrNull().orEmpty()
@@ -606,10 +609,14 @@ class MainActivity : Activity() {
         val newIso = if (iso.isEmpty()) screen.iso else if (iso == "auto") "AUTO" else iso.uppercase()
         val newSh = if (sh.isEmpty()) screen.shutter else Apex.shutter(sh).ifEmpty { sh }
         val newAp = if (ap.isEmpty()) screen.aperture else Apex.aperture(ap).ifEmpty { ap }
-        // 只在**真的变了**时打一条：用来验收"机身拨盘动了，App 5 秒内跟上"，不刷屏
+        // 只在**真的变了**时打一条：用来验收"机身拨盘动了，App 几秒内跟上"，不刷屏
         if (newIso != screen.iso || newSh != screen.shutter || newAp != screen.aperture) {
-            Log.i("G9Remote", "曝光变化 iso=$newIso 快门=$newSh 光圈=$newAp")
+            Log.i("G9Remote", "曝光变化 iso=$newIso 快门=$newSh 光圈=$newAp（本轮 ${System.currentTimeMillis() - t0}ms）")
         }
+        // 慢轮告警：三项本该 <1s，超过 1.2s 说明相机被别的事占着（写卡/出图/会话卡），
+        // 这时再压间隔没有意义——先让人看见，别让"跟随不灵"变成哑巴 bug
+        val cost = System.currentTimeMillis() - t0
+        if (cost > 1200) Log.w("G9Remote", "曝光读取偏慢 ${cost}ms，相机可能正忙")
         screen = screen.copy(iso = newIso, shutter = newSh, aperture = newAp)
         render()
     }

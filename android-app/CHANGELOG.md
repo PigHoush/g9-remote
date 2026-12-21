@@ -9,6 +9,37 @@
 
 ---
 
+## v1.11.2（2026-12-22）
+
+档位行不再溢出面板。起因是我误报"末位 chip 被切边是 bug"，用户让我按建议修，
+动手前先滑到底验证，发现 `paddingEnd` 其实是生效的（滑到底末位完整），
+真正的问题是**行宽写死 760dp、比面板内部可用宽度还宽**。
+
+### 根因
+`addGearRow` / `addGearReadonly` 里 `row` 的宽度写死 `dp(760)`（= 2090px），
+而面板内部可用宽度约 660dp（1815px）。行比父宽 → 尾端整截溢出面板被裁，
+同时 `HorizontalScrollView` 的 `weight=1` 在"比父容器还宽"的行里不生效，
+滚动范围也跟着算歪。表现就是"最后几颗 chip 永远露半截"。
+
+### 改法
+- `row` 宽度 `dp(760)` → `MATCH_PARENT`（两处：`addGearRow`、`addGearReadonly`）。
+- `activity_main.xml` 的 `gearRows` 宽度 `wrap_content` → `match_parent`，
+  否则子项 MATCH_PARENT 又会被父的 wrap_content 顶成"内容宽度"。
+- `paddingEnd` 保留 18dp（实测够用，不动）。
+
+### 验收（真机）
+改动前：快门行末位 `1/` 露一半；改动后单屏能多显示 1 颗（`1/4000` 之后多出 `1/500`）。
+横滑到最右：快门行末位 `60"` **完整**、白平衡行末位 `自定义4` **完整**。
+快门行慢门段 `1" 1.3" 1.6" 2" 2.5" 3.2" 4" 5" 6" 8" 10" 13" 15" 20" 25" 30" 40" 50" 60"` 顺序正确。
+versionCode 26 / versionName 1.11.2。
+
+### 勘误
+v1.11.1 段记的"versionName 1.11.1"与实物不符：那版 `build.gradle` 的 `versionName`
+当时仍是 `"1.10.2"`（`versionCode 25` 是对的）。本版已改成 `1.11.2` 并在真机 `dumpsys package`
+核对为 `versionName=1.11.2`。
+
+---
+
 ## v1.11.1（2026-12-22）
 
 慢门补码破案 + 档位行去噪。用户原话："重新来，我回拨数字就乱了"。

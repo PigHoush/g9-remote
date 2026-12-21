@@ -497,7 +497,7 @@
              点一下写、写完回读，只显示相机回读出来的那一档。内容由 MainActivity 动态生成。 -->
         <LinearLayout
             android:id="@+id/gearRows"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:orientation="vertical" />

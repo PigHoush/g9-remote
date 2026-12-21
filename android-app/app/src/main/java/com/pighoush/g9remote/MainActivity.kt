@@ -761,8 +761,13 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(dp(760), ViewGroup.LayoutParams.WRAP_CONTENT)
-                .also { it.topMargin = dp(8) }
+            // 宽度必须跟着面板走（MATCH_PARENT），不能写死 760dp：
+            // 写死的那版比面板内部可用宽度还宽，尾端整截溢出面板被裁掉，
+            // 而且 HorizontalScrollView 的 weight=1 在"比父容器还宽"的行里不生效，
+            // 表现就是"最后几颗 chip 永远露半截、还未必滚得出来"。
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).also { it.topMargin = dp(8) }
         }
         row.addView(TextView(this).apply {
             text = title
@@ -821,8 +826,10 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(dp(760), ViewGroup.LayoutParams.WRAP_CONTENT)
-                .also { it.topMargin = dp(8) }
+            // 同 addGearRow：跟着面板宽度走，不写死
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).also { it.topMargin = dp(8) }
         }
         row.addView(TextView(this).apply {
             text = title

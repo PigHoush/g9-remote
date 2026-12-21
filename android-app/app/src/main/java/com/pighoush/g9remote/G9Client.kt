@@ -157,8 +157,15 @@ class G9Client(
         val mode: String,     // rec / play
         val batt: String,     // 如 "2/4"
         val sd: String,       // write_enable / write_protect / no_card ...
-        val writing: Boolean  // sd_access == on，即正在写卡
-    )
+        val writing: Boolean, // sd_access == on，即正在写卡
+        // `rec` 与 `progress_time` 只在 rec 模式下出现。相机自己在报"正在录第几秒"，
+        // 这是判"录像真的在跑"最硬的信号——比任何外部取证都可信（相机会对非官方客户端降权）。
+        val recording: Boolean = false,
+        val progressTime: String = ""  // 录像已录秒数（纯数字，标定：真实 24s ↔ 自报 24）；停止后回到 "0"
+    ) {
+        /** 是否真在录：只看 `progress_time > 0`。`rec` 字段 recstop 后仍是 on，不可作判据。 */
+        val recActive: Boolean get() = (progressTime.toIntOrNull() ?: 0) > 0
+    }
 
     /** 读一次完整状态（界面上 2–3 秒刷一次足够，别高频轮询去挤相机 HTTP） */
     suspend fun readState(): CamState {
@@ -167,7 +174,9 @@ class G9Client(
             mode = pickField(xml, "cammode"),
             batt = pickField(xml, "batt"),
             sd = pickField(xml, "sdcardstatus"),
-            writing = pickField(xml, "sd_access") == "on"
+            writing = pickField(xml, "sd_access") == "on",
+            recording = pickField(xml, "rec") == "on",
+            progressTime = pickField(xml, "progress_time")
         )
     }
 

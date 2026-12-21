@@ -78,6 +78,7 @@ class MainActivity : Activity() {
 
     /** 录像中标志（按钮与顶部胶囊据此变色） */
     private var recording = false
+    private var recMiss = 0
 
     private lateinit var preview: ImageView
     private lateinit var overlay: View
@@ -268,8 +269,28 @@ class MainActivity : Activity() {
                 delay(3000)
                 if (screen.phase != Phase.READY) continue
                 val cam = runCatching { client.readState() }.getOrNull() ?: continue
-                screen = screen.copy(cam = cam)
-                render()
+                if (recording) {
+                    // 判据只用 `progress_time`：实测 `rec` 字段 recstop 后仍是 on，不可信；
+                    // `progress_time` 录像时按秒递增（标定：真实 24s ↔ 自报 24），停止后即消失
+                    if (cam.recActive) {
+                        recMiss = 0
+                        update(Phase.READY, "录像中 · 相机自报 ${cam.progressTime} 秒", cam = cam)
+                    } else {
+                        recMiss++
+                        if (recMiss >= 2) {
+                            log("⚠ 已发录像命令，但 progress_time 连两次为 0——相机没在录")
+                            recording = false
+                            recMiss = 0
+                            update(Phase.READY, "⚠ 相机没在录（progress_time=0，查机身拨盘是否在录像档）", warn = true, cam = cam)
+                        } else {
+                            screen = screen.copy(cam = cam)
+                            render()
+                        }
+                    }
+                } else {
+                    screen = screen.copy(cam = cam)
+                    render()
+                }
             }
         }
         // 图传看门狗：READY 却一帧没有就重启，但两次踢流必须间隔 ≥8 秒——
@@ -406,22 +427,42 @@ class MainActivity : Activity() {
         }
         scope.launch {
             if (!recording) {
+                // pylumix 的做法：每次录制前强制切 rec，裸发 video_recstart 在 play 位会被冷处理
+                if (!client.ensureRecMode { log(it) }) log("⚠ 进 rec 模式失败，仍尝试发录像命令")
                 val r = client.recStart().trim()
                 val ok = r.contains("<result>ok</result>")
                 log("录像开始 -> ${r.take(50)}")
                 recording = ok
                 render()
+                val cam = runCatching { client.readState() }.getOrNull()
                 update(
                     screen.phase,
-                    if (ok) "录像已开始（机身拨盘要在录像档）" else "⚠ 相机没接受录像命令",
-                    warn = !ok
+                    when {
+                        !ok -> "⚠ 相机没接受录像命令"
+                        cam?.recActive == true -> "录像中 · 相机自报 ${cam.progressTime} 秒"
+                        else -> "⚠ 命令回了 ok，但相机没报进度（机身拨盘要在录像档）"
+                    },
+                    warn = !ok || cam?.recActive != true,
+                    cam = cam
                 )
             } else {
                 val r = client.recStop().trim()
                 recording = false
+                recMiss = 0
                 log("录像停止 -> ${r.take(50)}")
                 render()
-                update(screen.phase, if (r.contains("<result>ok</result>")) "录像已停止" else "⚠ 停止没回 ok")
+                delay(1500)  // 相机收尾要一会儿，立刻读会读到上一段的 progress_time
+                val cam = runCatching { client.readState() }.getOrNull()
+                update(
+                    Phase.READY,
+                    when {
+                        !r.contains("<result>ok</result>") -> "⚠ 停止没回 ok"
+                        cam?.recActive == true -> "⚠ 停了但相机还在报进度 ${cam.progressTime} 秒"
+                        else -> "录像已停止 · 相机已不报进度"
+                    },
+                    warn = !r.contains("<result>ok</result>") || cam?.recActive == true,
+                    cam = cam
+                )
             }
         }
     }

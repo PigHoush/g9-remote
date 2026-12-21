@@ -538,3 +538,60 @@ LUMIX Sync 拆成「远程拍摄」与「图片导入」两个入口：远程拍
 从不把即时回传塞进监看。下载请求带 `User-Agent: LUMIX Sync` 与 `X-SESSION_ID`，响应头 `X-FILE_SIZE` 给体积。
 另有 GENA `SUBSCRIBE` + NOTIFY `@X_Panasonic_Cam_*`（`mod_Play/mod_Rec`、`SD_wr_fin`、`err_SDfull…`）
 可主动推状态，是替代轮询 `cammode` 的正解；**G9 是否支持尚未实测**。
+
+---
+
+## 15. 录像启停与「怎么证明真在录」（2026-12-21 真机验收，v1.3.1）
+
+### 15.1 结论：判「正在录」只看 `progress_time`，`rec` 字段不可信
+
+`video_recstart` / `video_recstop` 两个命令本身是好的，回 `<result>ok</result>` 就真启停。
+坑在**判定信号**上：
+
+| 字段 | 录像中 | 停止后 | 能不能当判据 |
+|---|---|---|---|
+| `rec` | `on` | **仍是 `on`** | **不能**。它是「相机处在可录状态/拨盘在录像档」，不是「正在录」 |
+| `progress_time` | `7` / `14` / `35`（秒，按秒递增） | `0` | **能**，唯一可靠判据 |
+| `sd_access` | `on`（写卡中） | `off` | 能判"在写卡"，但拍照也 on，不能区分 |
+
+标定实测（用秒表对齐）：真实 **24.1 s** ↔ 自报 **24**；真实 33.5 s ↔ 自报 30（读数是轮询快照，有 3 s 粒度误差）。
+单位就是秒，无需换算。
+
+**正确判据：`progress_time.toIntOrNull() > 0`**。
+写成 `progressTime.isNotEmpty()` 会在停止后误报——`recstop` 后该字段回落成字符串 `"0"`，不是消失。
+
+### 15.2 录前必须补 `recmode`（照 pylumix）
+
+pylumix 的 `video_recstart()`：
+
+```python
+def video_recstart(self):
+    self.cam_cmd("recmode")        # 每次录制前强制切 rec
+    return self.cam_cmd("video_recstart")
+```
+
+裸发 `video_recstart` 在 play 位会被冷处理（可能回 ok 但不真录）。
+v1.3.1 起 `toggleRecording()` 录前先 `ensureRecMode()` 并读 `cammode` 确认。
+
+### 15.3 反面教训：**不要用被降权通道给相机能力下结论**
+
+本节是花了半天踩出来的，写给以后的我：
+
+- 裸 `adb shell curl`（无官方 UA / 无会话）打 `cam.cgi` 会被判成**非官方客户端**：
+  `get_content_info` → `err_unsuitable_app`，`http://192.168.54.1:50001/DO01151600.JPG` 连**确定存在**的文件也 404。
+  于是"基于裸 curl 的结论"全部不可信——包括曾经写下的"录像是落照片"。
+- **DLNA 根目录（ObjectID=0）只列图片**：27 个条目 class 全是 `object.item.imageItem`，
+  视频不出现在这里；换 ObjectID=1/2/3/4 返回的还是同一份列表（相机不区分 ObjectID）。
+  所以 **DLNA 条目数变化不能判视频有无**，只能判照片。
+- 用户实机经验（"M 档点录制也会录、卡里确实有写"）是对的；错的是取证方法。
+  **相机会自报状态，优先信相机自报，别信外部旁证。**
+
+### 15.4 rec / play 的 `getstate` 字段集不同
+
+- **rec 模式**：`cammode / batt / sdcardstatus / sd_memory / rec / progress_time / remaincapacity /
+  video_remaincapacity / burst_interval_status / interval_status / temperature / lens / current_sd / batt_grip` …
+- **play 模式（精简集）**：只有 `batt / cammode / sdcardstatus / sd_memory / version / play / temperature /
+  sd_access / lens / add_location_data / sd2_* / current_sd / batt_grip / sd_full`，
+  **没有 `rec`、没有 `progress_time`**（`play=stop`）。
+- 推论：判录像只能在 rec 模式下判；一旦切到 play 读状态，`progress_time` 必然为空——
+  代码里别把"切 play 后读不到时序"误判成"录像停了"。

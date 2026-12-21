@@ -14,7 +14,7 @@
 | 全屏横屏监看（UDP MJPEG，640×360 @30fps） | ✅ 真机验收 | `startstream&value=49152` |
 | 遥控快门（**不停推流、不切模式**） | ✅ 真机验收 | `camcmd&value=capture` |
 | B 门长曝光（按住=开始曝光，松手=结束） | 已实现，待真机验收 | `capture` + `capture_cancel` |
-| 录像启停 | 已实现，待真机验收 | `video_recstart` / `video_recstop` |
+| 录像启停 | 已真机验收（v1.3.1） | `video_recstart` / `video_recstop`，判据 `progress_time > 0` |
 | 卡上文件列表（缩略图网格 + 体积） | ✅ 真机验收 | DLNA `Browse` + `<res size>` |
 | 原图下载到系统相册 | ✅ 真机验收（6,320,640 字节对齐） | `:50001/DO*.JPG` |
 | 相机状态（半按/写卡/电量/SD/模式） | ✅ 真机验收 | `getstate` |

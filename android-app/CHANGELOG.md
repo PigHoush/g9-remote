@@ -83,3 +83,44 @@ UDP 图传（前 512 字节搜 `FF D8 FF`）、DLNA 单页列目录、原图下�
 3. 进相册：`共 22 个`、缩略图 + 体积齐全
 4. 勾选 1 张 → 下载：`完成：成功 1 个`，落盘 6,320,640 字节
 5. 返回监看：`已连接 / REC / SD 可写 / 30 fps`、「已就绪 · 本次会话已按 1 次」，画面实时刷新
+
+## v1.3.0（2026-12-21，录像启停 + B 门 + 参考项目回查；**未真机验收**）
+
+### 新增能力（来自回查参考项目后落到协议层）
+- `recStart()` / `recStop()` → `camcmd&value=video_recstart` / `video_recstop`
+- `captureCancel()` → `capture_cancel`（B 门长曝光结束）
+- `liveViewSize()` → 读 `getsetting&type=liveviewsize`（vga / qvga）
+- 官方请求头补齐：`User-Agent: LUMIX Sync`、`X-SESSION_ID`、`X-FILE_SIZE`
+- 类型判定按 `PANASONIC.COM_PN` + `<res size>`，不再靠扩展名猜原图/缩略图
+- `touchFocus` / `touchShutter` / `oneShotFocus` / `focusStep` 协议函数（界面未接）
+
+### 界面
+- 操作坞新增录像按钮 `recBtn`（`bg_circle_red` + `ic_rec`），点按切换录像启停。
+- 快门改 `setOnTouchListener`：单击=拍照，按住 ≥700ms 进 B 门，松手发 `capture_cancel`。
+
+### 曝光可写实测（协议层，本轮新结论）
+- `getsetting&type=all` 全部可读：`iso`、`shtrspeed`、`focal`、`afmode`、`liveviewsize`、
+  `whitebalance`、`focusmode`、`exposure`、`ex_tele_conv`、`mf_asst`。
+- `setsetting` **真生效**：`iso` 800/3200/1600 写读一致；`shtrspeed` 写 `51200/256` 读回
+  `64000/256`（1/250s，相机吸附标准档）；`focal` 写 `1434/256` 读回 `1451/256`（f/5.6）。
+- **值格式硬约束**：必须「分子/256」，写十进制数字一律 `err_param`；写后必须回读，用相机返回的值显示。
+
+### 未做（明确保留）
+- 电动变焦 `tele-normal` / `wide-normal` / `zoomstop`：命令回 `ok`，但当前挂 LEICA DG 8-18（非 PZ 头）
+  无法判别是否真动，**等 14-50 PZ 头到手再验**，代码不写死也不否定。
+- 曝光参数界面、触摸对焦界面入口：协议已通，UI 未做。
+
+### 状态
+`assembleDebug` 通过（versionCode 8 / versionName 1.3.0），**APK 未装机、未真机验收**。
+
+---
+
+## 远端备份（2026-12-21 建立）
+
+- 公开仓库：<https://github.com/PigHoush/g9-remote>（MIT）
+- 首个提交 `a0d2433`，32 个文件；`verify/`、`probe/`、`_protocol-keep/`、APK、`local.properties`
+  按 `.gitignore` 排除，不入库。
+- 提交身份固定为唯一合法地址：`PigHoush <194829622+PigHoush@users.noreply.github.com>`。
+- 推送通道：本机 `github.com:443` 直连被封，SSH over 443 在本机代理下认证无法完成
+  （服务器 `Server accepts key` 但签名后被拒；主机指纹与官方一致，非中间人），
+  最终改走 **HTTPS + classic PAT（仅 `public_repo`）**，凭据存 Windows 凭据管理器（DPAPI）。

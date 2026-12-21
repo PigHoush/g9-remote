@@ -8,10 +8,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.FileOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
@@ -50,6 +53,16 @@ class G9Client(
     private val mutex = Mutex()
     /** 会话 ID：G9 握手回复里可能没有，有就带上下载请求（官方口径） */
     @Volatile var sessionId: String = ""
+
+    /**
+     * 上一份会话 ID。PanaControl 实测：出现 `err_busy` 之后 `session_id` 会变成 None，
+     * 此时如果直接跳过 `stopstream`，相机就一直占着会话，之后每条命令都回 `err_busy`
+     * **直到断电**。所以退出时宁可拿旧 ID 补发一次。
+     */
+    @Volatile private var staleSessionId: String = ""
+
+    /** 最近一次模式切换的拒绝原文（`err_reject`/`err_busy`/…），给界面分类提示用 */
+    @Volatile var lastModeErr: String = ""
     private var streamSetUp = false
     private var udpSocket: DatagramSocket? = null
     private var streamJob: Job? = null
@@ -205,19 +218,39 @@ class G9Client(
     }
 
     /**
-     * 确保进了 rec 模式并确认到位。
-     * 实测：`recmode` 后固定等 2 秒会被模式切换吞掉快门，必须读 `cammode` 确认。
+     * 轮询 `cammode` 直到等于 [want]。**等状态，不等时钟**——G9 的模式切换实测 3.3 s 到 5 s 以上不等，
+     * 固定 `delay(2500)` 要么太早（读到旧值就判失败），要么白等。
      */
-    suspend fun ensureRecMode(log: (String) -> Unit = {}): Boolean {
-        repeat(3) { i ->
-            var m = currentMode()
-            if (m == "rec") return true
+    private suspend fun waitMode(want: String, windowMs: Long, pollMs: Long = 800): Boolean {
+        val t0 = System.currentTimeMillis()
+        while (System.currentTimeMillis() - t0 < windowMs) {
+            if (currentMode() == want) return true
+            delay(pollMs)
+        }
+        return currentMode() == want
+    }
+
+    /**
+     * 确保进了 rec 模式并确认到位。
+     *
+     * 节奏照 PanaControl 实测值：两次 `recmode` 间隔 8 s（不是 2.5 s），单次给 12 s 的窗口轮询状态，
+     * 到位后再验一次（`rec` 要稳定才算真到位，否则会被下一条命令打回 play）。
+     */
+    suspend fun ensureRecMode(timeoutMs: Long = 60_000, log: (String) -> Unit = {}): Boolean {
+        if (currentMode() == "rec") return true
+        val t0 = System.currentTimeMillis()
+        var attempt = 0
+        while (System.currentTimeMillis() - t0 < timeoutMs) {
+            attempt++
             toRecMode()
-            delay(2500)
-            m = currentMode()
-            log("切 rec 第 ${i + 1} 次，cammode=$m")
-            if (m == "rec") return true
-            delay(1500)
+            val ok = waitMode("rec", 12_000)
+            log("切 rec 第 $attempt 次 → ${if (ok) "rec" else currentMode()}")
+            if (ok) {
+                delay(2000)                          // SETTLE_STABLE：rec 要稳住 2 s
+                if (currentMode() == "rec") return true
+                log("rec 稳不住，再来一次")
+            }
+            delay(8000)                              // SETTLE_RETRY
         }
         return currentMode() == "rec"
     }
@@ -225,18 +258,52 @@ class G9Client(
     /**
      * 确保进了 play 模式。**列目录（DLNA ObjectID=0）只在 play 下有效**，
      * rec 下会回 `701 No such object` —— 所以"拍前/拍后取 TotalMatches"必须先切 play。
+     *
+     * 两个关键点（都是 PanaControl 真机踩出来的）：
+     * 1. **切之前先 `stopstream`**：图传占着会话时 `playmode` 会被相机吞掉，回 `ok` 但 `cammode` 不变。
+     * 2. **持续维持**，不是切一次就完：媒体页只要开着，任何时候发现不在 play 就再来一次，间隔 8 s。
      */
-    suspend fun ensurePlayMode(log: (String) -> Unit = {}): Boolean {
-        repeat(3) { i ->
-            if (currentMode() == "play") return true
-            toPlayMode()
-            delay(2500)
-            val m = currentMode()
-            log("切 play 第 ${i + 1} 次，cammode=$m")
-            if (m == "play") return true
-            delay(1500)
+    suspend fun ensurePlayMode(timeoutMs: Long = 90_000, log: (String) -> Unit = {}): Boolean {
+        if (currentMode() == "play") return true
+        val t0 = System.currentTimeMillis()
+        var attempt = 0
+        lastModeErr = ""
+        while (System.currentTimeMillis() - t0 < timeoutMs) {
+            // 图传还在推（或者相机以为还在推）就先收掉，否则 playmode 白发
+            if (streamSetUp) {
+                streamSetUp = false
+                runCatching { stopStreamRequest() }
+                delay(800)
+            }
+            attempt++
+            val r = toPlayMode()
+            if (r.contains("err_")) lastModeErr = r.trim()
+            val ok = waitMode("play", 12_000)
+            log("切 play 第 $attempt 次 → ${if (ok) "play" else currentMode()}")
+            if (ok) return true
+            delay(8000)                              // PLAYMODE_RETRY
         }
         return currentMode() == "play"
+    }
+
+    /**
+     * 放掉相机会话。**这是防"僵尸会话"的唯一手段**：
+     * 不发 `stopstream`，相机会一直占着远程会话，之后每条命令都回 `err_busy`/`err_reject`，直到断电。
+     *
+     * 阻塞版是给 `onDestroy` 用的 —— 那里不能 `launch`，进程随时会被杀。
+     */
+    fun releaseSessionBlocking(timeoutMs: Long = 3000) {
+        streamSetUp = false
+        val sid = if (sessionId.isNotEmpty()) sessionId else staleSessionId
+        // 没有 session id 也照样发：`stopstream` 是 cam.cgi 上的无状态命令，发了不会有害，不发可能留会话
+        runCatching {
+            runBlocking {
+                withTimeoutOrNull(timeoutMs) {
+                    if (sid.isNotEmpty()) staleSessionId = sid
+                    stopStreamRequest()
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 图传
@@ -366,7 +433,17 @@ class G9Client(
         val originalUrl: String?,
         val thumbUrl: String?,
         /** 原图字节数，取自 `<res size="...">`；未知为 -1 */
-        val size: Long = -1
+        val size: Long = -1,
+        /**
+         * 视频（MOV）。G9 的 DLNA 只给它标题、不给任何 `<res>`，
+         * 下载地址是按相机自己的命名规律拼出来的，见 `browse()` 里的实测说明。
+         */
+        val isVideo: Boolean = false,
+        /**
+         * 取缩略图时要带的 `X-CONVERT` 值。视频用 `SmallSize`（相机把首帧当 640×360 JPEG 吐出来），
+         * 照片为 null（DT/DS 小图本身就是缩略图）。
+         */
+        val thumbConvert: String? = null
     )
 
     /**
@@ -452,7 +529,23 @@ class G9Client(
                         }
                     }
                 }
-                G9Item(id, title, org.firstOrNull(), thm.firstOrNull(), orgSize)
+                // 无 res 的条目 = 视频。实测依据（2026-12-21，卡插电脑逐条对照 D:\DCIM\115_PANA）：
+                // 22 段 MOV（P1151622…P1151650）在列表里只有 <item><dc:title>115-1622</dc:title>，
+                // 既没有 <upnp:class name="...">、也没有任何 <res>；而 30 张 JPG 全部带 <res>。
+                // 相机不给视频地址，但文件确实在 http://<cam>:50001/DO<id>.MOV
+                // （实测 Range 取前 1KB → 206，105MB 那段也在）。不是猜：DO+编号+原扩展名，
+                // 照片侧同一规律已验（DO01151600.JPG → 200 / 6,320,640 字节）。
+                val isVideo = org.isEmpty() && thm.isEmpty()
+                val movUrl = if (isVideo) "http://$host:50001/DO$id.MOV" else null
+                G9Item(
+                    id, title,
+                    originalUrl = org.firstOrNull() ?: movUrl,
+                    // 视频没有 DT/DS 小图，但同一地址带 X-CONVERT: SmallSize 能问到首帧 640×360
+                    thumbUrl = thm.firstOrNull() ?: movUrl,
+                    size = orgSize,
+                    isVideo = isVideo,
+                    thumbConvert = if (isVideo) "SmallSize" else null
+                )
             }.toList()
             BrowsePage(total, items)
         }
@@ -475,7 +568,17 @@ class G9Client(
     }
 
     /** 取一张图到内存（相册页的 DS/DT 缩略图用，不落盘） */
-    suspend fun fetchBytes(url: String): ByteArray? = withContext(Dispatchers.IO) {
+    /**
+     * 取一小段字节（缩略图用）。
+     *
+     * [convert] 是相机自己的降尺寸开关，2026-12-21 实测（G9 V3.00，同一个 110MB 的 MOV）：
+     * - 不带 → `image/jpeg`，`X-FILE_SIZE: 110596599`（整段原片）
+     * - `X-CONVERT: SmallSize` → **640×360 JPEG，44 KB**
+     * - `X-CONVERT: MediumSize` → **1920×1080 JPEG，232 KB**
+     * 也就是视频虽然 DLNA 里不给任何 `<res>`，但拿这个头一问，相机会把**首帧**当图片吐出来。
+     * 这就是视频格子的缩略图来源，也是官方 App 那张预览图的真身。
+     */
+    suspend fun fetchBytes(url: String, convert: String? = null): ByteArray? = withContext(Dispatchers.IO) {
         var conn: HttpURLConnection? = null
         try {
             conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -484,6 +587,7 @@ class G9Client(
                 setRequestProperty("Connection", "close")
                 setRequestProperty("User-Agent", "LUMIX Sync")
                 if (sessionId.isNotEmpty()) setRequestProperty("X-SESSION_ID", sessionId)
+                if (convert != null) setRequestProperty("X-CONVERT", convert)
             }
             if (conn.responseCode != 200) return@withContext null
             conn.inputStream.use { it.readBytes() }
@@ -564,5 +668,78 @@ class G9Client(
                 conn?.disconnect()
             }
         }
+
+    /**
+     * 断点续传式下载（照片、视频都走这条）。
+     *
+     * 为什么必须续传 —— 2026-12-21 在 G9（固件 V3.00）上量的，同一个 23MB MOV：
+     * `playmode` 返回 ok 后 **3 秒**取 → 200 / 24,117,248 字节；再等 8 秒（共 11 秒）→ **404**。
+     * 也就是 play 模式是个**短窗口**，相机自己退回 rec，一退回去 `:50001` 对卡上任何文件
+     * 都回 404。卡上 MOV 平均 274MB，一个连接根本撑不过这个窗口。
+     *
+     * 所以按已落盘字节数发 `Range: bytes=<written>-`，断了就重切 play 接着拉；
+     * 相机若回 200（不接受 Range）就把文件截断重写。
+     *
+     * @return 已落盘总字节；调用方自己判断是否等于真实大小
+     */
+    suspend fun downloadResume(
+        url: String,
+        dest: File,
+        onProgress: (Long) -> Unit = {},
+        maxTries: Int = 30
+    ): Long = withContext(Dispatchers.IO) {
+        var written = if (dest.exists()) dest.length() else 0L
+        var tries = 0
+        while (tries < maxTries) {
+            tries++
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 15000
+                    setRequestProperty("Connection", "close")
+                    setRequestProperty("User-Agent", "LUMIX Sync")
+                    if (sessionId.isNotEmpty()) setRequestProperty("X-SESSION_ID", sessionId)
+                    if (written > 0) setRequestProperty("Range", "bytes=$written-")
+                }
+                val code = conn.responseCode
+                if (code == 404 || code == 403) {
+                    // 掉回 rec（或还没真进 play）：这个状态下文件服务不认任何文件
+                    conn.disconnect()
+                    toPlayMode()
+                    delay(1800)
+                    continue
+                }
+                if (code != 200 && code != 206) {
+                    conn.disconnect()
+                    delay(1200)
+                    continue
+                }
+                // 总大小：相机在 X-FILE_SIZE 里给真值，拿不到就退回 Content-Length
+                val expect = conn.getHeaderField("X-FILE_SIZE")?.trim()?.toLongOrNull()
+                    ?: conn.contentLengthLong
+                if (code == 200) written = 0   // 没按 Range 给，从头覆盖
+                conn.inputStream.use { input ->
+                    FileOutputStream(dest, written > 0).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            written += n
+                            onProgress(written)
+                        }
+                    }
+                }
+                conn.disconnect()
+                if (expect <= 0 || written >= expect) return@withContext written
+                // 没下完（连接被相机掐了）：下一轮带 Range 接着来
+            } catch (e: Exception) {
+                runCatching { conn?.disconnect() }
+                delay(1200)
+            }
+        }
+        written
+    }
 }
 

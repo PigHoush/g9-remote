@@ -84,6 +84,15 @@ class MainActivity : Activity() {
     /** 进相册时置 true，从相册回来时据此恢复 rec + 图传（不能靠 phase 判断：进页时 phase 已是 TRANSFERRING） */
     private var resumeAfterGallery = false
 
+    /**
+     * 正处于"关图传 → 切 play → 看卡 → 回 rec"这段流程里。
+     *
+     * 图传和 play 模式互斥，而图传看门狗每 3 秒就会把没有帧的流重新拉起来——
+     * 实测这会让 `playmode` 永远切不进去（连切 3 次 cammode 都还是 rec）。
+     * 所以这段流程里必须让看门狗闭嘴。
+     */
+    @Volatile private var galleryFlow = false
+
     /** 快门长按 = B 门：按下 700ms 才算长按，期间松手仍按普通快门处理 */
     private var pressAt = 0L
     private var pressed = false
@@ -281,6 +290,10 @@ class MainActivity : Activity() {
         previewJob?.cancel()
         previewJob = null
         client.stopLiveView()
+        // 退出必须把相机会话放掉：不发 stopstream，相机就一直占着会话，
+        // 之后每条命令都回 err_busy/err_reject，直到它断电（PanaControl 实测）。
+        // 这里必须阻塞 —— 进程随后就被回收，launch 出去的协程来不及跑。
+        runCatching { client.releaseSessionBlocking() }
         scope.cancel()
         super.onDestroy()
     }
@@ -513,6 +526,7 @@ class MainActivity : Activity() {
         scope.launch {
             while (isActive) {
                 delay(3000)
+                if (galleryFlow) continue          // 相册流程里别抢流：play 和图传互斥
                 if (recording || screen.cam?.recActive == true) continue
                 val dead = previewJob?.isActive != true
                 val cooled = System.currentTimeMillis() - lastKick >= 8000
@@ -780,16 +794,24 @@ class MainActivity : Activity() {
         }
         scope.launch {
             update(Phase.TRANSFERRING, maskTitle = "正在切到播放模式", maskHint = "卡上的文件只能在播放模式下列出来；这会停掉图传")
+            galleryFlow = true          // 先按住看门狗，再停流，否则它 3 秒内就把流拉回来
             previewJob?.cancel()
             previewJob = null
             client.stopLiveView()
             delay(400)
             if (!client.ensurePlayMode { log(it) }) {
-                update(
-                    Phase.READY, cam = null,
-                    maskTitle = "相机没进 PLAY",
-                    maskHint = "打不开相册。点 ⚙ → 连接 重来一次。"
-                )
+                galleryFlow = false
+                // 三种失败要分开说，不然用户只知道"没进去"却不知道是不是该断电
+                val err = client.lastModeErr
+                val (t, h) = when {
+                    err.contains("err_reject") || err.contains("err_busy") ->
+                        "相机拒绝了这次切换" to "相机会话没释放掉（常见于 App 被强杀过）。把相机电源拨 OFF 等 10 秒再开，然后 ⚙ → 连接"
+                    err.isEmpty() ->
+                        "相机回应了，但模式没变" to "再点一次相册；连续三次不成就重启相机"
+                    else ->
+                        "相机没进 PLAY" to "相机回的是 $err。重启相机后再试"
+                }
+                update(Phase.READY, cam = null, maskTitle = t, maskHint = h)
                 resumeLive()
                 return@launch
             }
@@ -813,6 +835,7 @@ class MainActivity : Activity() {
                 if (!client.ensureRecMode { log(it) }) log("⚠ 回 rec 失败，图传可能起不来")
                 val cam = runCatching { client.readState() }.getOrNull()
                 startPreview(force = true)
+                galleryFlow = false          // rec 已到位、流已重新开，这时才放开看门狗
                 update(Phase.READY, flash = "已回到取景", cam = cam)
             }
         }

@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -53,6 +54,22 @@ class GalleryActivity : Activity() {
     private val picked = LinkedHashSet<String>()
     private var adapterRef: Adapter? = null
     private var thumbJobs: List<Job> = emptyList()
+
+    /**
+     * 缩略图按"滚到跟前才取"来做（PanaControl 的 Cards 页用 `loading="lazy"`，同一个道理）。
+     *
+     * 之前取的是 `items.take(18)` —— 那 18 个永远是列表最前面的 18 张照片，
+     * 视频排在 1642 之后，**永远轮不到**，所以视频格子一直空着。
+     * 现在改成滚到哪取到哪：一个串行队列 + 滚动监听补充。
+     */
+    private val thumbWanted = ArrayDeque<String>()
+    private val thumbDone = HashSet<String>()
+    private val thumbLock = Any()
+    private var thumbWorker: Job? = null
+
+    /** 重试计数：404 只说明"这一秒相机不在 play"，不是这张图坏了，拉回 play 后要再试 */
+    private val thumbTries = HashMap<String, Int>()
+    private var keepPlayJob: Job? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -87,12 +104,60 @@ class GalleryActivity : Activity() {
         findViewById<View>(R.id.galleryRefresh).setOnClickListener { load() }
         downloadBtn.setOnClickListener { scope.launch { downloadPicked() } }
 
+        // 滚到哪取到哪：GridView 只告诉我们"第一个可见 / 可见几个"，前后各多备 6 格
+        grid.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(v: android.widget.AbsListView?, state: Int) {}
+            override fun onScroll(v: android.widget.AbsListView?, first: Int, visible: Int, total: Int) {
+                requestVisible(first, visible)
+            }
+        })
+
         load()
+        startKeepPlay()
+    }
+
+    /**
+     * **play 看门狗 —— 相册页能不能用全看这个。**
+     *
+     * 实测：相机进 play 之后大约 **10 秒**就自己漂回 rec（同一文件 3 s 时 200、11 s 时 404）。
+     * 而列目录 + 串行取 18 张缩略图轻松超过 10 秒，于是就出现"整页缩略图全空、
+     * 外部 curl 同一个 URL 也是 404"的怪象 —— 不是图坏了，是相机不在 play 了。
+     *
+     * 对策照 PanaControl 的 `_hold_playback()`：每 5 秒查一次 `cammode`，
+     * 不在 play 就补一次 `playmode`（内部自带 8 秒节奏，不会连发）。
+     */
+    private fun startKeepPlay() {
+        keepPlayJob?.cancel()
+        keepPlayJob = scope.launch(Dispatchers.IO) {
+            while (true) {
+                delay(5000)
+                val mode = runCatching { client.currentMode() }.getOrDefault("")
+                if (mode.isNotEmpty() && mode != "play") {
+                    runOnUiThread { Log.i("G9Remote", "相册：相机漂回 $mode，拉回 play") }
+                    client.ensurePlayMode { Log.i("G9Remote", it) }
+                    // 拉回来以后把"404 过"的排回队列，让它们重取
+                    synchronized(thumbLock) {
+                        thumbDone.clear()
+                        thumbTries.clear()
+                        thumbWanted.clear()
+                        thumbWorker?.cancel()
+                        thumbWorker = null
+                    }
+                    runOnUiThread {
+                        val f = grid.firstVisiblePosition
+                        val v = grid.childCount
+                        requestVisible(f, v)
+                    }
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
         scope.cancel()
         thumbJobs.forEach { it.cancel() }
+        synchronized(thumbLock) { thumbWorker = null }
+        keepPlayJob = null
         super.onDestroy()
     }
 
@@ -128,32 +193,96 @@ class GalleryActivity : Activity() {
             items = page.items
             val total = if (page.total >= 0) page.total else (info?.first ?: -1)
             title.text = if (total >= 0) "卡上文件 · 共 $total 个" else "卡上文件"
+            val vCount = items.count { it.isVideo }
+            val pCount = items.size - vCount
             status.text = when {
                 items.isEmpty() && total == 0 -> "卡上这一页没有文件"
                 items.isEmpty() && total > 0 -> "总数 $total 但这一页没解析出条目（目录结构可能和预期不同）"
-                total > items.size -> "只取最新一页 ${items.size} 个（共 $total，不翻页以免相机撑死）"
-                else -> "共 ${items.size} 个 · 点选后下载"
+                total > items.size ->
+                    "只取最新一页 ${items.size} 个（共 $total，不翻页以免相机撑死）· 图 $pCount / 视频 $vCount"
+                else -> "共 ${items.size} 个 · 图 $pCount / 视频 $vCount · 点选后下载"
+            }
+            synchronized(thumbLock) {
+                thumbWanted.clear()
+                thumbDone.clear()
+                thumbTries.clear()
+                thumbWorker?.cancel()
+                thumbWorker = null
             }
             val adapter = Adapter()
             adapterRef = adapter
             grid.adapter = adapter
-            loadThumbs()
+            requestVisible(0, 18)        // 首屏先排 18 格，其余等滚动
             refreshDownloadBtn()
         }
     }
 
-    /** 缩略图走 DT/DS 小图，逐个异步取，不阻塞列表 */
-    private fun loadThumbs() {
-        thumbJobs.forEach { it.cancel() }
-        thumbJobs = items.map { item ->
-            scope.launch(Dispatchers.IO) {
-                val url = item.thumbUrl ?: item.originalUrl ?: return@launch
-                val bytes = client.fetchBytes(url) ?: return@launch
-                val bmp: Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                launch(Dispatchers.Main) {
-                    adapterRef?.setThumb(item.id, bmp)
+    /**
+     * 缩略图请求：把 [first]..[first+visible] 前后各 6 格排进串行队列。
+     *
+     * 相机 DLNA 侧扛不住并发——实测连发 5~15 个请求就能把它的 HTTP 栈打死
+     * （回 `000` / 0 字节，严重时卡 LUMIX logo 要抠电池），所以真正的取图是一个一个来的：
+     * 这里只排队，取由 [thumbLoop] 串行做，每张之间停 250 ms。
+     */
+    private fun requestVisible(first: Int, visible: Int) {
+        if (items.isEmpty()) return
+        val from = (first - 6).coerceAtLeast(0)
+        val to = (first + visible + 6).coerceAtMost(items.size)
+        if (from >= to) return
+        synchronized(thumbLock) {
+            var added = false
+            for (i in from until to) {
+                val id = items[i].id
+                if (id in thumbDone || thumbWanted.contains(id)) continue
+                thumbWanted.add(id)
+                added = true
+            }
+            if (added && thumbWorker?.isActive != true) {
+                thumbWorker = scope.launch(Dispatchers.IO) { thumbLoop() }
+            }
+        }
+    }
+
+    private suspend fun thumbLoop() {
+        while (true) {
+            var id: String? = null
+            synchronized(thumbLock) {
+                id = thumbWanted.removeFirstOrNull()
+                if (id == null) thumbWorker = null
+            }
+            val cur = id ?: return
+            val item = items.firstOrNull { it.id == cur }
+            if (item != null) {
+                val url = item.thumbUrl
+                if (url != null) {
+                    // 视频：同一地址 + X-CONVERT: SmallSize，相机把首帧当 640×360 JPEG 给（约 44 KB）
+                    val bytes = client.fetchBytes(url, item.thumbConvert)
+                    if (bytes != null) {
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (bmp != null) {
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                adapterRef?.setThumb(item.id, bmp)
+                            }
+                        }
+                    } else {
+                        // 拿不到（多半 404 = 相机这一秒不在 play）不是这张图坏了，排回队尾再试
+                        var retry = false
+                        synchronized(thumbLock) {
+                            val n = (thumbTries[cur] ?: 0) + 1
+                            thumbTries[cur] = n
+                            retry = n < 3
+                            if (!retry) thumbDone.add(cur)
+                            if (retry) thumbWanted.addLast(cur)
+                        }
+                        if (retry) {
+                            delay(1200)
+                            continue
+                        }
+                    }
                 }
             }
+            synchronized(thumbLock) { thumbDone.add(cur) }
+            delay(250)
         }
     }
 
@@ -178,6 +307,15 @@ class GalleryActivity : Activity() {
         }
         var done = 0
         var fail = 0
+        // 相机一次只肯伺候一个连接：缩略图任务还在跑时开下载，实测会被它掐成 0 字节 EOF。
+        // 所以下载一开始就把取略图的任务全停掉。
+        thumbJobs.forEach { it.cancel() }
+        thumbJobs = emptyList()
+        synchronized(thumbLock) {
+            thumbWanted.clear()
+            thumbWorker?.cancel()
+            thumbWorker = null
+        }
         for ((index, item) in targets.withIndex()) {
             val url = item.originalUrl
             if (url == null) {
@@ -192,11 +330,19 @@ class GalleryActivity : Activity() {
                 status.text = "相机掉回 rec，切回 play 再传…"
                 client.ensurePlayMode { Log.i("G9Remote", it) }
             }
-            val ok = runCatching { fetchToGallery(item, url) { got ->
-                runOnUiThread {
-                    status.text = "传 ${index + 1}/${targets.size}：${item.title} ${got / 1024} KB"
+            val ok = runCatching {
+                // 每 256KB 才刷一次条：视频是几百 MB，64KB 一次会把主线程刷爆
+                var lastShown = 0L
+                fetchToGallery(item, url) { got ->
+                    if (got - lastShown >= 256 * 1024) {
+                        lastShown = got
+                        runOnUiThread {
+                            status.text =
+                                "传 ${index + 1}/${targets.size}：${item.title} ${got / 1048576.0} MB"
+                        }
+                    }
                 }
-            } }.getOrDefault(false)
+            }.getOrDefault(false)
             if (ok) done++ else fail++
         }
         status.text = "完成：成功 $done 个" + if (fail > 0) " · 失败 $fail 个" else ""
@@ -216,14 +362,17 @@ class GalleryActivity : Activity() {
     ): Boolean {
         val tmp = File(cacheDir, item.title)
         return try {
-            val n = client.download(url, tmp, onProgress)
+            val n = client.downloadResume(url, tmp, onProgress)
             if (n <= 0) return false
-            val isVideo = url.endsWith(".MP4", true) || url.endsWith(".MOV", true)
-            val mime = if (isVideo) "video/mp4" else "image/jpeg"
+            val isVideo = item.isVideo || url.endsWith(".MP4", true) || url.endsWith(".MOV", true)
+            val mime = if (isVideo) "video/quicktime" else "image/jpeg"
             val rel = if (isVideo) "Movies/G9Remote" else "Pictures/G9Remote"
+            // 视频标题是相机给的 115-1622（没有扩展名），落库时补上 .MOV，播放器才认
+            val fname =
+                if (isVideo && !item.title.contains('.')) item.title + ".MOV" else item.title
 
             val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, item.title)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fname)
                 put(MediaStore.MediaColumns.MIME_TYPE, mime)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
@@ -275,14 +424,26 @@ class GalleryActivity : Activity() {
             val img = cell.getChildAt(0) as ImageView
             val name = cell.getChildAt(1) as TextView
             val mark = cell.getChildAt(2) as TextView
+            val play = cell.getChildAt(3) as TextView
 
             val bmp = thumbs[item.id]
             if (bmp != null) img.setImageBitmap(bmp) else img.setImageDrawable(null)
+            img.scaleType = ImageView.ScaleType.CENTER_CROP
+            // 视频相机不给缩略图，给它一块暖色底 + 名称条里的 MOV 标记，和照片一眼分开
+            img.setBackgroundColor(
+                if (item.isVideo) Color.parseColor("#33FF7043") else Color.parseColor("#1AFFFFFF")
+            )
             img.alpha = if (picked.contains(item.id)) 1f else 0.72f
-            name.text = if (item.size > 0)
-                String.format(Locale.US, "%s · %.1f MB", item.title, item.size / 1048576.0)
-            else item.title
+            name.text = when {
+                item.isVideo && item.size > 0 ->
+                    String.format(Locale.US, "%s · MOV · %.1f MB", item.title, item.size / 1048576.0)
+                item.isVideo -> item.title + " · MOV"
+                item.size > 0 ->
+                    String.format(Locale.US, "%s · %.1f MB", item.title, item.size / 1048576.0)
+                else -> item.title
+            }
             mark.visibility = if (picked.contains(item.id)) View.VISIBLE else View.GONE
+            play.visibility = if (item.isVideo) View.VISIBLE else View.GONE
             cell.setOnClickListener { toggle(item) }
             return cell
         }
@@ -323,6 +484,18 @@ class GalleryActivity : Activity() {
                 text = "✓"
                 setTextColor(Color.parseColor("#FF35D0A5"))
                 textSize = 20f
+                visibility = View.GONE
+            })
+            // 视频格中间那颗 ▶：相机不给视频缩略图，光靠暗色底不够一眼分清
+            addView(TextView(this@GalleryActivity).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+                text = "▶"
+                setTextColor(Color.parseColor("#B3FFFFFF"))
+                textSize = 28f
                 visibility = View.GONE
             })
         }

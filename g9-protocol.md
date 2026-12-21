@@ -606,3 +606,60 @@ v1.3.1 起 `toggleRecording()` 录前先 `ensureRecMode()` 并读 `cammode` 确�
   即"1 秒级轮询"在录像同时是可承受的（仍需注意同一时刻只能有一个 HTTP 请求在飞）。
 - **采样别用 `uiautomator dump`**：推流+录像时单次 dump 要 10–12 s，读到的不是当时的值，
   曾据此误判"progress_time 会跳到 27"。要测节奏用 App 自己的 logcat。
+## 16. play 模式的真实脾气：会话、节奏、被吞（2026-12-21 晚，v1.7.x 实测）
+
+这一节全部是本机实测，外加 PanaControl 源码里留下的实测注释作为交叉验证（不是网上抄的结论）。
+
+### 16.1 `playmode` 回 `ok` 不等于进了 play
+
+| 请求 | 回应 | 实际 `cammode` |
+|---|---|---|
+| `playmode`（图传刚停就发） | `ok` | **rec**（不变） |
+| `recmode` → `playmode`（连刷） | 两次 `ok` | **rec** |
+| `accctrl` 握手 | **空响应** | — |
+| 再发 `playmode` | **`err_reject`** | — |
+
+同期 ping 通（3–5 ms）、`cam.cgi` 曾正常返 200、`:60606` DLNA 也活着 → 不是网络死，是**相机在拒绝服务**。
+
+### 16.2 根因：会话没释放，相机会一直拒到断电
+
+PanaControl `lumixremote/app.py` 的 `stop()` 注释（他们用 GH6 实测出来的）：
+
+> 不发 `stopstream`，相机会一直占着远程会话，之后每条命令都回 `err_busy`，**直到断电**。
+
+他们还有一条更细的坑：一次 `err_busy` 之后 `session_id` 变成 None，`stopstream` 被跳过 ——
+偏偏那一刻最需要发，所以抠下旧 session id 补发。
+
+**本机验证**：相机断电重启（拨 OFF 等 10 秒再 ON）后，干净会话下**一次 `playmode` 就进 play**
+（`result=ok`，6 秒后 `cammode>play`）。反向证明确实是会话被占，不是固件不认这个命令。
+
+**App 侧对策（v1.7.x 已实装）**：`onDestroy` 走阻塞版 `releaseSessionBlocking()` 补发 `stopstream`。
+调试期反复 `am force-stop` 是造僵尸会话的主要来源 —— 硬杀进程不会跑 `onDestroy`。
+
+### 16.3 节奏：两次尝试之间要 8 秒，不是 2.5 秒
+
+PanaControl 实测常量（GH6；G9 上我们的成功样本与之一致）：
+
+| 常量 | 值 | 含义 |
+|---|---|---|
+| `PLAYMODE_RETRY` | 8 s | 两次 `playmode` 最小间隔 |
+| `SETTLE_RETRY` | 8 s | 两次 `recmode` 最小间隔 |
+| `RESTART_COOLDOWN` | 8 s | 两次 `startstream` 最小间隔（3 秒内连发必 `err_busy` 并拖死会话） |
+| `SETTLE_POLL` / `STABLE` / `TIMEOUT` | 0.5 / 2 / 40 s | 等状态不等时钟 |
+
+**要等状态，不要等时钟**：`recmode` 实测 3.3 s 到 5 s 以上才被确认，固定 `delay(2500)` 必然误判。
+本机按"0.8 s 轮询 `cammode`，`rec` 稳定 2 s 才算到位"改完后，冷启动日志变成
+`切 rec 第 1 次 → rec`、`切 play 第 1 次 → play`，都是一次成。
+
+### 16.4 切 play 之前必须先 `stopstream`
+
+图传占着会话时 `playmode` 会被吞（回 `ok` 但模式不变）。所以流程是
+**先 `stopstream` → 等 800 ms → 再 `playmode` → 轮询 `cammode`**。
+另外 `accctrl` 注册后相机会**自己掉进 play**（PanaControl 实测 2.3 s），
+所以"刚连上看到 play"不能当作切换成功，必须靠 `getstate` 判定。
+
+### 16.5 媒体页要"持续维持 play"，不是切一次就完
+
+PanaControl 的 `_hold_playback()`：媒体页只要开着，每次轮询发现不在 play 就再发一次，
+间隔受 `PLAYMODE_RETRY` 限制，发之前先 `stop_stream()`；UI 上不报错，只显示"等相机进回放"。
+本机相册页已改成同一模型（`ensurePlayMode` 内循环 + 8 s 间隔 + 90 s 上限）。

@@ -19,3 +19,4 @@ _protocol-keep/
 # 系统杂项
 Thumbs.db
 .DS_Store
+_backup/

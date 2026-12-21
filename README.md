@@ -13,16 +13,22 @@
 |---|---|---|
 | 全屏横屏监看（UDP MJPEG，640×360 @30fps） | ✅ 真机验收 | `startstream&value=49152` |
 | 遥控快门（**不停推流、不切模式**） | ✅ 真机验收 | `camcmd&value=capture` |
+| 单次自动对焦（AF 独立键） | 已实现，待真机验收 | `camcmd&value=oneshot_af` |
 | B 门长曝光（按住=开始曝光，松手=结束） | 已实现，待真机验收 | `capture` + `capture_cancel` |
-| 录像启停 | 已真机验收（v1.3.1） | `video_recstart` / `video_recstop`，判据 `progress_time > 0` |
+| 录像启停（**录制与停止是两个独立键**） | ✅ 真机验收（v1.4.0） | `video_recstart` / `video_recstop`，判据 `progress_time > 0` |
+| 录像红框 + 机身同款 `REC 00:00:04` 秒表 | ✅ 真机验收（v1.4.0） | `progress_time`，800ms 轮询 |
+| 顶栏读数：模式 / ISO / 快门 / 电量 / 剩余 | ✅ 真机验收（v1.4.0） | `getstate` + `getsetting` |
+| 双击画面切全屏（录像红框与 REC 保留） | ✅ 真机验收（v1.4.0） | — |
+| 出错时整块遮罩讲「现在怎么了 + 你该怎么办」 | ✅ 真机验收（v1.4.0） | — |
 | 卡上文件列表（缩略图网格 + 体积） | ✅ 真机验收 | DLNA `Browse` + `<res size>` |
 | 原图下载到系统相册 | ✅ 真机验收（6,320,640 字节对齐） | `:50001/DO*.JPG` |
 | 相机状态（半按/写卡/电量/SD/模式） | ✅ 真机验收 | `getstate` |
-| ISO / 快门 / 光圈 / 曝光补偿 / 白平衡读写 | 协议已实测可写，界面待接 | `getsetting` / `setsetting` |
+| ISO / 快门 / 光圈 / 曝光补偿 / 白平衡**写入** | 协议已实测可写，界面待接 | `setsetting`（值必须「分子/256」，写完回读） |
 | 图传档位切换（vga ↔ qvga） | 协议已实测可写 | `setsetting&type=liveviewsize` |
 | 触摸对焦 / 触摸快门 | 协议层已实现，界面待接 | `camctrl&type=touch` / `touchcapt` |
+| 视频文件进相册 | 待做 | DLNA `<res>` 的 `PANASONIC.COM_PN=CAM_AVC_MP4_*` |
 | 电动变焦（tele/wide/stop） | **保留未做**：需 PZ 镜头实机确认 | `camcmd&value=tele-normal` 等 |
-| GENA 事件推送（替代轮询） | 未实现，G9 是否支持未测 | `ConnectionManager` + NOTIFY |
+| GENA 事件推送（替代轮询 / 拿录像结束原因） | 未实现，G9 是否支持未测 | `ConnectionManager` + NOTIFY |
 
 设计上的一条硬规矩：**监看是监看，传数据是传数据**。监看页只推流 + 快门，只说“快门已发”不冒充“已拍好”；传数据是另一个独立相册页，挑缩略图再下载。官方 LUMIX Sync 的「远程拍摄 / 图片导入」两个入口也是这个结构。
 

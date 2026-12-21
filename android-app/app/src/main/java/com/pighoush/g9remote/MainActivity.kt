@@ -13,7 +13,6 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.ImageView
-import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
@@ -24,13 +23,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * G9 Remote v1.0.0 —— 松下 G9 的相机远程面板。
+ * G9 Remote —— 松下 G9 的相机远程面板（监看页）。
  *
  * 【唯一的需求来源】相机协议里有什么能力，这里就映射什么。
  * App 不发明相机没有的功能；延时/区间拍摄属于 X5R（大疆）那条线，本工程不做。
@@ -39,11 +37,13 @@ import java.util.Locale
  * 界面由 [Screen] 这一个快照 + [render] 这一个出口驱动，
  * 任何时刻看到的画面都能反推出内部状态，不存在第二处改 UI 的地方。
  *
- * 【快门顺序】见 g9-protocol.md §11–§13，实测固化，别乱改：
- *   play 取总数 → 停图传 → 复核 cammode → capture(重试 3) → 等 sd_access 回落
- *   → play 再取总数 → 增量判定
- * 其中"play 取总数"不能省：rec 下 DLNA ObjectID=0 回 701，总数读成 -1，
- * 会把拍成功误判成没落盘。
+ * 【v1.4.0 重排的三条铁律】照实测与同类实现（PanaControl）定的，交互层不许破：
+ *   1. 录像和停止是**两个独立键、位置固定**。同一个键既开又停，手一滑就把正在录的停了；
+ *      停止键只认真实触摸（[View.OnClickListener] 被键盘/辅助功能触发时一律不算）。
+ *   2. 单击画面不做任何事，双击切全屏。点画面刷 UI 才是误触的源头。
+ *   3. 正常操作不常驻文字：成功回执走 3 秒淡出的 flash，异常用整块遮罩讲"现在怎么了 + 你该怎么办"。
+ *
+ * 【录像判据】只看 `progress_time > 0`（见 g9-protocol.md §15）。`rec` 字段 recstop 后仍是 on。
  */
 class MainActivity : Activity() {
 
@@ -52,10 +52,16 @@ class MainActivity : Activity() {
     /** 界面的唯一数据源 */
     private data class Screen(
         val phase: Phase = Phase.OFFLINE,
-        val message: String = "启动中…",
-        val warn: Boolean = false,
+        /** 一次性回执（3 秒淡出）。不参与常驻显示 */
+        val flash: String = "",
+        val flashError: Boolean = false,
+        /** 非空则遮罩常驻，讲清"现在怎么了"与"该怎么办" */
+        val maskTitle: String = "",
+        val maskHint: String = "",
         val cam: G9Client.CamState? = null,
         val fps: Int = 0,
+        val iso: String = "—",
+        val shutter: String = "—",
         val shots: Int = 0
     )
 
@@ -64,6 +70,7 @@ class MainActivity : Activity() {
 
     private var screen = Screen()
     private var previewJob: Job? = null
+    private var flashJob: Job? = null
     private var frameCount = 0
     /** 上次踢流的时刻：协议实测两次 startstream 间隔 <8s 会 err_busy 并拖死会话 */
     private var lastKick = 0L
@@ -76,23 +83,50 @@ class MainActivity : Activity() {
     private var pressed = false
     private var bulbOn = false
 
-    /** 录像中标志（按钮与顶部胶囊据此变色） */
+    /** 本机发起的录像（按钮可用性据此判断，不能只靠相机的 800ms 轮询） */
     private var recording = false
     private var recMiss = 0
+    /** 上一拍相机自报是否在录：用来抓"在别处被停掉" */
+    private var lastRecActive = false
+    /** 全屏（只留画面 + 红框 + REC） */
+    private var full = false
+    /** 双击判定 */
+    private var lastTapAt = 0L
+    /** 展开 ⚙ 才显示 fps / 卡状态这类次要读数 */
+    private var moreOpen = false
 
     private lateinit var preview: ImageView
     private lateinit var recFrame: View
-    private lateinit var overlay: View
-    private lateinit var badge: TextView
-    private lateinit var modeChip: TextView
-    private lateinit var battChip: TextView
-    private lateinit var cardChip: TextView
+    private lateinit var recTag: View
+    private lateinit var recTime: TextView
+    private lateinit var stage: View
+    private lateinit var topBar: View
+    private lateinit var dock: View
+    private lateinit var linkDot: TextView
+    private lateinit var linkText: TextView
+    private lateinit var modeValue: TextView
+    private lateinit var isoValue: TextView
+    private lateinit var shutterValue: TextView
+    private lateinit var battValue: TextView
+    private lateinit var remainValue: TextView
     private lateinit var fpsChip: TextView
-    private lateinit var statusLine: TextView
-    private lateinit var diagRow: View
+    private lateinit var cardChip: TextView
+    private lateinit var mask: View
+    private lateinit var maskTitle: TextView
+    private lateinit var maskHint: TextView
+    private lateinit var maskDetail: TextView
+    private lateinit var noticeBar: View
+    private lateinit var noticeTitle: TextView
+    private lateinit var noticeText: TextView
+    private lateinit var noticeOk: TextView
+    private lateinit var flashBar: TextView
+    private lateinit var diagPanel: View
     private lateinit var hostField: EditText
     private lateinit var shutterBtn: View
-    private lateinit var recBtn: ImageView
+    private lateinit var recBtn: View
+    private lateinit var stopBtn: TextView
+    private lateinit var afBtn: View
+    private lateinit var galleryBtn: View
     private lateinit var logPanel: ScrollView
     private lateinit var logView: TextView
 
@@ -105,30 +139,59 @@ class MainActivity : Activity() {
 
         preview = find(R.id.preview)
         recFrame = find(R.id.recFrame)
-        overlay = find(R.id.overlay)
-        badge = find(R.id.badge)
-        modeChip = find(R.id.modeChip)
-        battChip = find(R.id.battChip)
-        cardChip = find(R.id.cardChip)
+        recTag = find(R.id.recTag)
+        recTime = find(R.id.recTime)
+        stage = find(R.id.stage)
+        topBar = find(R.id.topBar)
+        dock = find(R.id.dock)
+        linkDot = find(R.id.linkDot)
+        linkText = find(R.id.linkText)
+        modeValue = find(R.id.modeValue)
+        isoValue = find(R.id.isoValue)
+        shutterValue = find(R.id.shutterValue)
+        battValue = find(R.id.battValue)
+        remainValue = find(R.id.remainValue)
         fpsChip = find(R.id.fpsChip)
-        statusLine = find(R.id.statusLine)
-        diagRow = find(R.id.diagRow)
+        cardChip = find(R.id.cardChip)
+        mask = find(R.id.mask)
+        maskTitle = find(R.id.maskTitle)
+        maskHint = find(R.id.maskHint)
+        maskDetail = find(R.id.maskDetail)
+        noticeBar = find(R.id.noticeBar)
+        noticeTitle = find(R.id.noticeTitle)
+        noticeText = find(R.id.noticeText)
+        noticeOk = find(R.id.noticeOk)
+        flashBar = find(R.id.flashBar)
+        diagPanel = find(R.id.diagPanel)
         hostField = find(R.id.hostField)
         shutterBtn = find(R.id.shutterBtn)
         recBtn = find(R.id.recBtn)
+        stopBtn = find(R.id.stopBtn)
+        afBtn = find(R.id.afBtn)
+        galleryBtn = find(R.id.galleryBtn)
         logPanel = find(R.id.logPanel)
         logView = find(R.id.logView)
 
-        // 点画面空白：整层 UI 显隐（HDMI 外接监看要干净画面）
-        find<View>(R.id.root).setOnClickListener { toggleUi() }
+        // 单击画面什么都不做；320ms 内第二下才算双击 → 切全屏。
+        // 不在这里做 "点一下刷 UI"：那是误触的源头（手扶机器、擦屏幕都会点到）。
+        stage.setOnClickListener {
+            val now = System.currentTimeMillis()
+            if (now - lastTapAt < 320) {
+                lastTapAt = 0
+                toggleFull()
+            } else {
+                lastTapAt = now
+            }
+        }
+
         // 快门：点一下 = 拍一张；按住不放 = B 门（按下开始曝光，松开 capture_cancel 结束）
         shutterBtn.setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (!canOperate()) return@setOnTouchListener true
                     pressAt = System.currentTimeMillis()
                     pressed = true
                     v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
-                    // 按住 700ms 才进 B 门；中途松手仍是普通快门
                     scope.launch {
                         delay(700)
                         if (pressed && !bulbOn) startBulb()
@@ -144,10 +207,23 @@ class MainActivity : Activity() {
                 else -> false
             }
         }
-        find<View>(R.id.recBtn).setOnClickListener { toggleRecording() }
-        find<View>(R.id.galleryBtn).setOnClickListener { openGallery() }
+
+        // 录像与停止：两个键，各管一件事
+        recBtn.setOnClickListener { startRecording() }
+        stopBtn.setOnClickListener { v ->
+            // 只认真手指：textView.performClick()、无障碍服务、键盘产生的点击 detail==0，一律忽略。
+            // 停止录像必须是一次有意识的动作。
+            if (v.isEnabled) stopRecording()
+        }
+        afBtn.setOnClickListener { oneShotFocus() }
+        galleryBtn.setOnClickListener { openGallery() }
+        noticeOk.setOnClickListener { noticeBar.visibility = View.GONE }
+
         find<View>(R.id.moreBtn).setOnClickListener {
-            diagRow.visibility = if (diagRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            moreOpen = !moreOpen
+            diagPanel.visibility = if (moreOpen) View.VISIBLE else View.GONE
+            fpsChip.visibility = if (moreOpen) View.VISIBLE else View.GONE
+            cardChip.visibility = if (moreOpen) View.VISIBLE else View.GONE
         }
         find<View>(R.id.logBtn).setOnClickListener {
             logPanel.visibility = if (logPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -177,62 +253,89 @@ class MainActivity : Activity() {
 
     private fun <T : View> find(id: Int): T = findViewById(id)
 
+    private fun canOperate() = screen.phase == Phase.READY
+
     // ---------------------------------------------------------------- 单一出口
 
     private fun update(
         phase: Phase = screen.phase,
-        message: String = screen.message,
-        warn: Boolean = false,
+        flash: String = "",
+        flashError: Boolean = false,
+        maskTitle: String = "",
+        maskHint: String = "",
         cam: G9Client.CamState? = screen.cam,
         shots: Int = screen.shots
     ) {
-        screen = Screen(phase, message, warn, cam, screen.fps, shots)
+        screen = Screen(
+            phase = phase,
+            flash = flash,
+            flashError = flashError,
+            maskTitle = maskTitle,
+            maskHint = maskHint,
+            cam = cam,
+            fps = screen.fps,
+            iso = screen.iso,
+            shutter = screen.shutter,
+            shots = shots
+        )
+        if (flash.isNotEmpty()) showFlash(flash, flashError)
         render()
     }
 
     private fun render() {
         val s = screen
-        // 录像红框：照机身——相机自报在录（progress_time > 0）才亮，停了一秒内灭
-        recFrame.visibility = if (s.cam?.recActive == true) View.VISIBLE else View.GONE
-        badge.text = when (s.phase) {
-            Phase.OFFLINE -> "未连接"
-            Phase.CONNECTING -> "连接中"
-            Phase.READY -> "已连接"
-            Phase.SHOOTING -> "拍摄中"
-            Phase.TRANSFERRING -> "传输中"
-        }
-        // 非 READY 时快门半透明：明确"现在点了不算数"
-        shutterBtn.alpha = if (s.phase == Phase.READY) 1f else 0.35f
-
-        // 录像中：红圈按钮点亮，未录时是素圈
-        recBtn.setBackgroundResource(if (recording) R.drawable.bg_circle_red else R.drawable.bg_circle)
-        recBtn.alpha = if (recording) 1f else 0.8f
-
-        statusLine.text = s.message
-        statusLine.setTextColor(getColor(if (s.warn) R.color.warn else R.color.text_primary))
-
-        fpsChip.text = if (s.fps > 0) "${s.fps} fps" else "-- fps"
-
         val cam = s.cam
-        when (cam?.mode) {
-            "rec" -> {
-                modeChip.text = "REC"
-                modeChip.setTextColor(getColor(R.color.accent))
-            }
-            "play" -> {
-                modeChip.text = "PLAY"
-                modeChip.setTextColor(getColor(R.color.warn))
-            }
-            else -> {
-                modeChip.text = "—"
-                modeChip.setTextColor(getColor(R.color.text_tertiary))
-            }
+        val active = cam?.recActive == true
+
+        // ---- 取景：红框 + REC 秒数，只认相机自己报的数
+        recFrame.visibility = if (active) View.VISIBLE else View.GONE
+        recTag.visibility = if (active) View.VISIBLE else View.GONE
+        if (active) recTime.text = hms(cam!!.progressTime)
+
+        // ---- 顶栏：只看不摸
+        val (dotColor, linkLabel) = when (s.phase) {
+            Phase.OFFLINE -> R.color.text_tertiary to "未连接"
+            Phase.CONNECTING -> R.color.warn to "连接中"
+            Phase.READY -> R.color.accent to "已连接"
+            Phase.SHOOTING -> R.color.accent to "拍摄中"
+            Phase.TRANSFERRING -> R.color.warn to "传输中"
         }
+        linkDot.setTextColor(getColor(dotColor))
+        linkText.text = linkLabel
+
+        modeValue.text = when (cam?.mode) {
+            "rec" -> "REC"
+            "play" -> "PLAY"
+            else -> "—"
+        }
+        modeValue.setTextColor(
+            getColor(
+                when (cam?.mode) {
+                    "rec" -> R.color.accent
+                    "play" -> R.color.warn
+                    else -> R.color.text_tertiary
+                }
+            )
+        )
+
+        isoValue.text = s.iso.ifEmpty { "—" }
+        shutterValue.text = s.shutter.ifEmpty { "—" }
 
         val lowBatt = cam != null && cam.batt.substringBefore('/').toIntOrNull() == 0
-        battChip.text = if (cam != null && cam.batt.isNotEmpty()) "电量 ${cam.batt}" else "电量 —"
-        battChip.setTextColor(getColor(if (lowBatt) R.color.warn else R.color.text_secondary))
+        battValue.text = cam?.batt?.ifEmpty { "—" } ?: "—"
+        battValue.setTextColor(getColor(if (lowBatt) R.color.warn else R.color.text_primary))
 
+        // 剩余：录模式下相机报的是"还能录几秒"，其余报"还能拍几张"，各按各的单位说
+        if (cam?.mode == "rec" && cam.videoRemain.isNotEmpty()) {
+            remainValue.text = hms(cam.videoRemain)
+        } else if (cam?.remain?.isNotEmpty() == true) {
+            remainValue.text = "${cam.remain} 张"
+        } else {
+            remainValue.text = "—"
+        }
+
+        // ---- 次要读数（只在 ⚙ 展开时可见）
+        fpsChip.text = if (s.fps > 0) "${s.fps} fps" else "-- fps"
         when {
             cam == null -> {
                 cardChip.text = "SD —"
@@ -255,6 +358,65 @@ class MainActivity : Activity() {
                 cardChip.setTextColor(getColor(R.color.warn))
             }
         }
+
+        // ---- 底栏：什么能用、什么不能用，一律用透明度明说
+        val ready = s.phase == Phase.READY
+        shutterBtn.alpha = if (ready) 1f else 0.3f
+        afBtn.alpha = if (ready) 1f else 0.3f
+        // 录像中不开相册：进 play 会把录像断掉
+        galleryBtn.alpha = if (ready && !recording && !active) 1f else 0.3f
+
+        // 录像可点：接好了、且现在没在录；停止可点：正在录（本机发的或相机自报的）
+        val recEnabled = ready && !recording && !active
+        val stopEnabled = recording || active
+        recBtn.alpha = if (recEnabled) 1f else 0.25f
+        recBtn.isEnabled = recEnabled
+        stopBtn.alpha = if (stopEnabled) 1f else 0.3f
+        stopBtn.isEnabled = stopEnabled
+        stopBtn.setTextColor(getColor(if (stopEnabled) R.color.text_primary else R.color.text_tertiary))
+        // 录中把停止键点亮成红底白字，扫一眼就知道按哪个收
+        stopBtn.setBackgroundResource(if (stopEnabled) R.drawable.bg_pill_red else R.drawable.bg_pill)
+
+        // ---- 遮罩：异常才盖，且必须说"怎么办"
+        val derived = when {
+            s.phase == Phase.OFFLINE ->
+                "未连接" to "确认手机连的是相机热点（G9-xxxxx），再点右上角 ⚙ → 连接"
+            s.phase == Phase.CONNECTING ->
+                "连接中" to "首次连上时相机会在机身上问你确认，按一下相机上的确认键"
+            ready && cam == null ->
+                "相机没回状态" to "再等两秒；一直这样，点右上角 ⚙ 重新连接"
+            ready && cam?.mode == "play" ->
+                "相机在 PLAY" to "播放模式下没有图传、也不能录。按机身回放键退出，或半按快门；远程改不了这个模式"
+            else -> null
+        }
+        val title = s.maskTitle.ifEmpty { derived?.first ?: "" }
+        val hint = if (s.maskTitle.isNotEmpty()) s.maskHint else (derived?.second ?: "")
+        if (title.isNotEmpty()) {
+            mask.visibility = View.VISIBLE
+            maskTitle.text = title
+            maskHint.text = hint
+            maskDetail.text = ""
+        } else {
+            mask.visibility = View.GONE
+        }
+    }
+
+    /** 一次性回执：成功 3 秒、报错 5 秒，自己淡出，绝不常驻 */
+    private fun showFlash(text: String, error: Boolean) {
+        flashJob?.cancel()
+        flashBar.text = text
+        flashBar.setTextColor(getColor(if (error) R.color.warn else R.color.text_primary))
+        flashBar.visibility = View.VISIBLE
+        flashJob = scope.launch {
+            delay(if (error) 5000 else 3000)
+            flashBar.visibility = View.GONE
+        }
+    }
+
+    private fun notice(title: String, text: String) {
+        noticeTitle.text = title
+        noticeText.text = text
+        noticeBar.visibility = View.VISIBLE
     }
 
     private fun loops() {
@@ -268,27 +430,38 @@ class MainActivity : Activity() {
             }
         }
         // 相机面板状态：平时 3 秒一次；**录像中 800ms 一次**（getstate 本身约 1.03s，收进来才不漏秒），
-        // 让状态行的秒数跟机身屏幕对得上。
-        // 拍摄/传输期间（非 READY）不打扰相机。
+        // 让 REC 秒数跟机身屏幕对得上。拍摄/传输期间（非 READY）不打扰相机。
         scope.launch {
             while (isActive) {
                 delay(if (recording) 800L else 3000L)
                 if (screen.phase != Phase.READY) continue
                 val cam = runCatching { client.readState() }.getOrNull() ?: continue
+
+                // 相机在别处停了录像：上一拍还在报进度、这一拍没了，而本机没点停止。
+                // 原因相机只通过 GENA 事件说（G9 未测），这里不猜原因，只如实说"在别处停了"。
+                if (lastRecActive && !cam.recActive && !recording) {
+                    notice("录像已结束", "不是在这台手机上停的：机身按键、卡满、卡太慢或过热都可能。到机身上确认一下。")
+                }
+                lastRecActive = cam.recActive
+
                 if (recording) {
-                    // 判据只用 `progress_time`：实测 `rec` 字段 recstop 后仍是 on，不可信；
-                    // `progress_time` 录像时按秒递增（标定：真实 24s ↔ 自报 24），停止后即消失
                     if (cam.recActive) {
                         recMiss = 0
                         Log.i("G9Remote", "rec tick t=${cam.progressTime}")
-                        update(Phase.READY, "REC ${hms(cam.progressTime)}", cam = cam)
+                        screen = screen.copy(cam = cam)
+                        render()
                     } else {
                         recMiss++
                         if (recMiss >= 3) {
                             log("⚠ 已发录像命令，但 progress_time 连三次为 0——相机没在录")
                             recording = false
                             recMiss = 0
-                            update(Phase.READY, "⚠ 相机没在录（progress_time=0，查机身拨盘是否在录像档）", warn = true, cam = cam)
+                            update(
+                                Phase.READY,
+                                cam = cam,
+                                maskTitle = "命令发了，但相机没在录",
+                                maskHint = "机身的模式拨盘要停在录像档。切好之后按下面的录像键重来一次。"
+                            )
                         } else {
                             screen = screen.copy(cam = cam)
                             render()
@@ -301,10 +474,12 @@ class MainActivity : Activity() {
             }
         }
         // 图传看门狗：READY 却一帧没有就重启，但两次踢流必须间隔 ≥8 秒——
-        // 协议实测：3 秒内发第二次 startstream 回 err_busy，并把会话一起拖死
+        // 协议实测：3 秒内发第二次 startstream 回 err_busy，并把会话一起拖死。
+        // **录像中一律不踢流**：踢流可能把正在录的一起停掉。宁可短暂没画面。
         scope.launch {
             while (isActive) {
                 delay(3000)
+                if (recording || screen.cam?.recActive == true) continue
                 val dead = previewJob?.isActive != true
                 val cooled = System.currentTimeMillis() - lastKick >= 8000
                 if (screen.phase == Phase.READY && frameCount == 0 && dead && cooled) {
@@ -318,18 +493,57 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- 连接 / 监看
 
     private suspend fun connect() {
-        update(Phase.CONNECTING, "握手…")
+        update(Phase.CONNECTING, maskTitle = "连接中", maskHint = "首次连上时相机会在机身上问你确认，按一下相机上的确认键")
         if (!client.handshake { log(it) }) {
-            update(Phase.OFFLINE, "握手失败：确认手机连的是相机热点，再点 ⚙ → 连接", warn = true, cam = null)
+            update(
+                Phase.OFFLINE,
+                maskTitle = "未连接",
+                maskHint = "确认手机连的是相机热点（G9-xxxxx），再点右上角 ⚙ → 连接",
+                cam = null
+            )
             return
         }
         var cam = runCatching { client.readState() }.getOrNull()
-        update(Phase.CONNECTING, "进入拍摄模式…", cam = cam)
+        update(Phase.CONNECTING, maskTitle = "连接中", maskHint = "进入拍摄模式…", cam = cam)
         client.ensureRecMode { log(it) }
         client.ensureJpegQuality { log(it) }
         cam = runCatching { client.readState() }.getOrNull()
+        readExposure()
         startPreview()
-        update(Phase.READY, "已就绪 · 本机已拍 ${screen.shots} 张", cam = cam)
+        update(Phase.READY, flash = "已就绪", cam = cam)
+    }
+
+    /**
+     * 读一次曝光参数填顶栏（ISO / 快门）。
+     *
+     * 实测回包长这样（2026-12-21，G9 fw3.00）：
+     *   `<camrply><result>ok</result><settingvalue iso="1600"></settingvalue></camrply>`
+     * 值是**属性**不是标签，所以按属性抓。
+     *
+     * 快门那格**原样显示** `1707/256`：这个分数的语义（分母是不是 1/x 的 x）
+     * 我只在不同档位上实测过一次，没有档位对照表之前不换算、不猜。
+     * 每次只读两次（iso / shtrspeed），**串行**——相机 HTTP 栈经不起并发。
+     */
+    private suspend fun readExposure() {
+        val isoRaw = runCatching { client.getSetting("iso") }.getOrNull().orEmpty()
+        val shRaw = runCatching { client.getSetting("shtrspeed") }.getOrNull().orEmpty()
+        val iso = attrField(isoRaw, "iso", "value")
+        val sh = attrField(shRaw, "shtrspeed", "value")
+        if (iso.isEmpty() || sh.isEmpty()) log("曝光读取：iso=<${isoRaw.take(80)}> sh=<${shRaw.take(80)}>")
+        screen = screen.copy(
+            iso = if (iso.isEmpty()) screen.iso else iso.uppercase(),
+            shutter = if (sh.isEmpty()) screen.shutter else sh
+        )
+        render()
+    }
+
+    /** 从 `<settingvalue key="值">` 这种属性式回包里取值 */
+    private fun attrField(xml: String, vararg keys: String): String {
+        for (k in keys) {
+            val m = Regex("$k=\"([^\"]*)\"").find(xml)
+            if (m != null) return m.groupValues[1]
+        }
+        return ""
     }
 
     private fun startPreview(force: Boolean = false) {
@@ -345,16 +559,15 @@ class MainActivity : Activity() {
                 if (bmp != null) runOnUiThread {
                     preview.setImageBitmap(bmp)
                     frameCount++
-                    // 断流告警在帧回来之后要自己消掉，否则一直挂着"正在重连"
-                    if (screen.warn && screen.message.startsWith("图传")) {
-                        update(Phase.READY, "已就绪 · 本机已拍 ${screen.shots} 张")
-                    }
                 }
             },
             onError = { err ->
                 runOnUiThread {
                     log("图传：$err")
-                    if (screen.phase == Phase.READY) update(Phase.READY, "图传中断，正在重连…", warn = true)
+                    // 录像中图传断了不是异常：录像照录，画面回来就好，不弹遮罩吓人
+                    if (screen.phase == Phase.READY && !recording && screen.cam?.recActive != true) {
+                        update(Phase.READY, flash = "图传中断，正在重连…", flashError = true)
+                    }
                 }
             }
         )
@@ -362,22 +575,11 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- 快门
 
-    private fun shutterTapped() {
-        if (screen.phase != Phase.READY) {
+    private suspend fun shoot() {
+        if (!canOperate()) {
             log("快门忽略：当前 ${screen.phase}")
             return
         }
-        scope.launch { shoot() }
-    }
-
-    /**
-     * 快门：**不动相机模式、不停图传**。
-     *
-     * 监看是监看、传数据是传数据。按快门只是把 capture 发给相机，
-     * 卡上到底多了什么由相册页去核对；这里只报协议回执，不冒充"拍到了"。
-     */
-    private suspend fun shoot() {
-        update(Phase.SHOOTING, "快门…")
         var ok = false
         var reply = ""
         var attempt = 0
@@ -391,30 +593,46 @@ class MainActivity : Activity() {
         val shots = screen.shots + if (ok) 1 else 0
         if (ok) {
             log("快门已发：capture ok（落盘去相册页核对）")
-            update(Phase.READY, "快门已发 · 本次会话已按 ${shots} 次", shots = shots, cam = cam)
+            update(Phase.READY, flash = "快门已发 · 本机已按 $shots 次", shots = shots, cam = cam)
         } else {
             log("⚠ 快门失败：${reply.take(80)}")
-            update(Phase.READY, "⚠ 快门没有回 ok（看机身拨盘是否在拍照档）", warn = true, cam = cam)
+            update(
+                Phase.READY, cam = cam,
+                maskTitle = "快门没有回 ok",
+                maskHint = "机身的模式拨盘要在拍照档。切好之后重按快门。"
+            )
         }
     }
 
-    // ---------------------------------------------------------------- B 门 / 录像
+    /** AF：协议 `camcmd&value=oneshot_af`。和快门分开——对焦是独立的一次动作 */
+    private fun oneShotFocus() {
+        if (!canOperate()) return
+        scope.launch {
+            val r = runCatching { client.oneShotAf() }.getOrNull().orEmpty().trim()
+            val ok = r.contains("<result>ok</result>")
+            log("对焦 -> ${r.take(50)}")
+            if (ok) update(screen.phase, flash = "对焦已触发")
+            else update(screen.phase, flash = "对焦没有回 ok：${r.take(40)}", flashError = true)
+        }
+    }
+
+    // ---------------------------------------------------------------- B 门
 
     /**
      * B 门：`capture` 开始曝光、`capture_cancel` 结束（协议照 libgphoto2 的 lumix 驱动）。
      * 机身拨盘不在 B 档时，capture 就是普通一张，随后的 cancel 回 ok 无副作用，所以不拦。
      */
     private suspend fun startBulb() {
-        if (screen.phase != Phase.READY) return
+        if (!canOperate()) return
         val r = client.capture().trim()
         if (!r.contains("<result>ok</result>")) {
             log("⚠ B 门开始失败：${r.take(60)}")
-            update(Phase.READY, "⚠ B 门没能开始曝光", warn = true)
+            update(screen.phase, flash = "B 门没能开始曝光", flashError = true)
             return
         }
         bulbOn = true
         log("B 门开始：capture ok，松手结束曝光")
-        update(Phase.SHOOTING, "B 门曝光中 · 松手结束")
+        update(Phase.SHOOTING, flash = "B 门曝光中 · 松手结束")
     }
 
     private suspend fun stopBulb() {
@@ -423,64 +641,81 @@ class MainActivity : Activity() {
         val ok = r.contains("<result>ok</result>")
         log("B 门结束：capture_cancel -> ${r.take(40)}")
         val cam = runCatching { client.readState() }.getOrNull()
-        update(Phase.READY, if (ok) "B 门已结束 · 写卡可能要几秒" else "⚠ B 门结束没回 ok", cam = cam)
+        update(
+            Phase.READY,
+            flash = if (ok) "B 门已结束 · 写卡可能要几秒" else "B 门结束没回 ok",
+            flashError = !ok,
+            cam = cam
+        )
     }
 
-    /** 录像启停：`video_recstart` / `video_recstop`，回执只报"已发"，不冒充成片 */
-    private fun toggleRecording() {
-        if (screen.phase == Phase.OFFLINE || screen.phase == Phase.CONNECTING) {
-            log("录像忽略：当前 ${screen.phase}")
+    // ---------------------------------------------------------------- 录像（开 / 停分开）
+
+    /** 开始录像。pylumix 的做法：每次录制前强制切 rec，裸发 video_recstart 在 play 位会被冷处理 */
+    private fun startRecording() {
+        if (!canOperate() || recording) return
+        if (screen.cam?.recActive == true) {
+            log("录像忽略：相机已在录")
             return
         }
         scope.launch {
-            if (!recording) {
-                // pylumix 的做法：每次录制前强制切 rec，裸发 video_recstart 在 play 位会被冷处理
-                if (!client.ensureRecMode { log(it) }) log("⚠ 进 rec 模式失败，仍尝试发录像命令")
-                val r = client.recStart().trim()
-                val ok = r.contains("<result>ok</result>")
-                log("录像开始 -> ${r.take(50)}")
-                recording = ok
-                render()
-                delay(1200)  // 相机起录后要一点时间才出 progress_time，别立刻判失败
-                val cam = runCatching { client.readState() }.getOrNull()
+            if (!client.ensureRecMode { log(it) }) log("⚠ 进 rec 模式失败，仍尝试发录像命令")
+            val r = client.recStart().trim()
+            val ok = r.contains("<result>ok</result>")
+            log("录像开始 -> ${r.take(50)}")
+            if (!ok) {
                 update(
-                    screen.phase,
-                    when {
-                        !ok -> "⚠ 相机没接受录像命令"
-                        cam?.recActive == true -> "REC ${hms(cam.progressTime)}"
-                        else -> "⚠ 命令回了 ok，但相机没报进度（机身拨盘要在录像档）"
-                    },
-                    warn = !ok || cam?.recActive != true,
-                    cam = cam
+                    screen.phase, cam = screen.cam,
+                    maskTitle = "相机没接受录像命令",
+                    maskHint = "回包：${r.take(60)}"
                 )
+                return@launch
+            }
+            recording = true
+            recMiss = 0
+            noticeBar.visibility = View.GONE   // 下次开录，上一条结束提示自动作废
+            render()
+            delay(1200)  // 相机起录后要一点时间才出 progress_time，别立刻判失败
+            val cam = runCatching { client.readState() }.getOrNull()
+            if (cam?.recActive == true) {
+                lastRecActive = true
+                update(Phase.READY, cam = cam)
             } else {
-                val r = client.recStop().trim()
-                recording = false
-                recMiss = 0
-                log("录像停止 -> ${r.take(50)}")
-                render()
-                delay(1500)  // 相机收尾要一会儿，立刻读会读到上一段的 progress_time
-                val cam = runCatching { client.readState() }.getOrNull()
-                update(
-                    Phase.READY,
-                    when {
-                        !r.contains("<result>ok</result>") -> "⚠ 停止没回 ok"
-                        cam?.recActive == true -> "⚠ 停了但相机还在报进度 ${cam.progressTime} 秒"
-                        else -> "录像已停止 · 相机已不报进度"
-                    },
-                    warn = !r.contains("<result>ok</result>") || cam?.recActive == true,
-                    cam = cam
-                )
+                // 别急着判死：交给状态轮询连判三次（相机起录偶尔要 1.5s 以上）
+                update(Phase.READY, cam = cam)
             }
         }
     }
 
-    /** 回传/相册走完 play 后，把相机带回 rec 并重推图传 */
-    private suspend fun resumeLive() {        if (!client.ensureRecMode { log(it) }) log("⚠ 回 rec 失败，图传可能起不来")
-        startPreview()
+    /** 停止录像。只从按钮进来，且按钮只认真实触摸 */
+    private fun stopRecording() {
+        if (!canOperate()) return
+        scope.launch {
+            val r = client.recStop().trim()
+            val ok = r.contains("<result>ok</result>")
+            recording = false
+            recMiss = 0
+            lastRecActive = false
+            log("录像停止 -> ${r.take(50)}")
+            render()
+            delay(1500)  // 相机收尾要一会儿，立刻读会读到上一段的 progress_time
+            val cam = runCatching { client.readState() }.getOrNull()
+            lastRecActive = cam?.recActive == true
+            if (!ok) {
+                update(Phase.READY, flash = "停止没回 ok：${r.take(40)}", flashError = true, cam = cam)
+            } else if (cam?.recActive == true) {
+                update(
+                    Phase.READY, cam = cam,
+                    maskTitle = "停了，但相机还在报进度",
+                    maskHint = "相机还在录 ${hms(cam.progressTime)}。到机身上按一次停止。"
+                )
+            } else {
+                update(Phase.READY, flash = "录像已停止", cam = cam)
+            }
+        }
     }
 
-    // ---------------------------------------------------------------- 回传 / 相册
+    // ---------------------------------------------------------------- 相册
 
     /**
      * 进相册：这是**另一件事**，不是监看的一部分。
@@ -489,18 +724,24 @@ class MainActivity : Activity() {
      * → 交给 [GalleryActivity] 去列表/勾选/下载；返回时 [onResume] 切回 rec 续推流。
      */
     private fun openGallery() {
-        if (screen.phase != Phase.READY) {
-            log("相册忽略：当前 ${screen.phase}")
+        if (!canOperate()) return
+        if (recording || screen.cam?.recActive == true) {
+            log("相册忽略：正在录像（进 play 会把录像断掉）")
+            update(screen.phase, flash = "录像中不能开相册，先停录", flashError = true)
             return
         }
         scope.launch {
-            update(Phase.TRANSFERRING, "打开相册…")
+            update(Phase.TRANSFERRING, maskTitle = "正在切到播放模式", maskHint = "卡上的文件只能在播放模式下列出来；这会停掉图传")
             previewJob?.cancel()
             previewJob = null
             client.stopLiveView()
             delay(400)
             if (!client.ensurePlayMode { log(it) }) {
-                update(Phase.READY, "⚠ 相机没进 play，打不开相册", warn = true)
+                update(
+                    Phase.READY, cam = null,
+                    maskTitle = "相机没进 PLAY",
+                    maskHint = "打不开相册。点 ⚙ → 连接 重来一次。"
+                )
                 resumeLive()
                 return@launch
             }
@@ -509,30 +750,45 @@ class MainActivity : Activity() {
         }
     }
 
+    private suspend fun resumeLive() {
+        if (!client.ensureRecMode { log(it) }) log("⚠ 回 rec 失败，图传可能起不来")
+        startPreview()
+    }
+
     override fun onResume() {
         super.onResume()
-        // 从相册页回来：相机还停在 play，而 play 下 startstream 只回 ok 不给帧，必须切回 rec。
-        // 判据用 resumeAfterGallery 而不是 phase——进相册时 phase 已被置成 TRANSFERRING。
         if (resumeAfterGallery) {
             resumeAfterGallery = false
             scope.launch {
                 // 相册可能自己又漂回 rec，也可能仍在写卡，等一拍再切，避免 err_busy 拖死会话
                 delay(600)
                 if (!client.ensureRecMode { log(it) }) log("⚠ 回 rec 失败，图传可能起不来")
-                screen = screen.copy(cam = runCatching { client.readState() }.getOrNull())
+                val cam = runCatching { client.readState() }.getOrNull()
                 startPreview(force = true)
-                update(Phase.READY, "已就绪 · 本次会话已按 ${screen.shots} 次")
+                update(Phase.READY, flash = "已回到取景", cam = cam)
             }
         }
     }
 
-    // ---------------------------------------------------------------- 杂项
+    // ---------------------------------------------------------------- 全屏
 
-    private fun toggleUi() {
-        overlay.visibility = if (overlay.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+    /** 全屏只留画面：顶栏底栏一起收走，红框和 REC 保留（录像时最需要看见的就是这两样） */
+    private fun toggleFull() {
+        full = !full
+        topBar.visibility = if (full) View.GONE else View.VISIBLE
+        dock.visibility = if (full) View.GONE else View.VISIBLE
+        // 进全屏要顺手把 ⚙ 面板收了，而且 moreOpen 必须一起复位：
+        // 否则退出后第一次点 ⚙ 只是把 true 翻成 false，看着像"点了没反应"
+        if (full) {
+            diagPanel.visibility = View.GONE
+            fpsChip.visibility = View.GONE
+            cardChip.visibility = View.GONE
+            moreOpen = false
+        }
+        log(if (full) "进全屏（双击退出）" else "退出全屏")
     }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    // ---------------------------------------------------------------- 杂项
 
     /** 把相机自报的秒数格式化成和机身屏幕一样的 00:00:14 */
     private fun hms(sec: String): String {

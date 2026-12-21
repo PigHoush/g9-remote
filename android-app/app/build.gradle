@@ -11,8 +11,8 @@ android {
         minSdk 24
         targetSdk 33
         // 版本纪元：1.x = 现行产品线（协议层保留、应用层重写后的基线）
-        versionCode 10
-        versionName "1.3.2"
+        versionCode 12
+        versionName "1.4.0"
     }
 
     buildTypes {

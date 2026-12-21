@@ -161,7 +161,10 @@ class G9Client(
         // `rec` 与 `progress_time` 只在 rec 模式下出现。相机自己在报"正在录第几秒"，
         // 这是判"录像真的在跑"最硬的信号——比任何外部取证都可信（相机会对非官方客户端降权）。
         val recording: Boolean = false,
-        val progressTime: String = ""  // 录像已录秒数（纯数字，标定：真实 24s ↔ 自报 24）；停止后回到 "0"
+        val progressTime: String = "",  // 录像已录秒数（纯数字，标定：真实 24s ↔ 自报 24）；停止后回到 "0"
+        // 相机自己报的余量：照片还能拍几张 / 视频还能录几秒。rec 模式下才有值。
+        val remain: String = "",
+        val videoRemain: String = ""
     ) {
         /** 是否真在录：只看 `progress_time > 0`。`rec` 字段 recstop 后仍是 on，不可作判据。 */
         val recActive: Boolean get() = (progressTime.toIntOrNull() ?: 0) > 0
@@ -176,7 +179,9 @@ class G9Client(
             sd = pickField(xml, "sdcardstatus"),
             writing = pickField(xml, "sd_access") == "on",
             recording = pickField(xml, "rec") == "on",
-            progressTime = pickField(xml, "progress_time")
+            progressTime = pickField(xml, "progress_time"),
+            remain = pickField(xml, "remaincapacity"),
+            videoRemain = pickField(xml, "video_remaincapacity")
         )
     }
 

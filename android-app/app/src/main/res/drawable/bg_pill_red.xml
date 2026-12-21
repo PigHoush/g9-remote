@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 停止键点亮：红底圆角。形状跟 bg_pill 一致，只是换成红，位置不变才按得准 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#FFFF3B30" />
+    <corners android:radius="22dp" />
+</shape>

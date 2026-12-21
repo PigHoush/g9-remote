@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 录像中画面四周的红框：照机身录像时的取景红框，只作状态提示，不参与任何协议逻辑 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <stroke
+        android:width="3dp"
+        android:color="#FFFF3B30" />
+    <solid android:color="@android:color/transparent" />
+</shape>

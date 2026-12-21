@@ -33,6 +33,15 @@
         android:layout_gravity="bottom"
         android:background="@drawable/scrim_bottom" />
 
+    <!-- 录像红框：只在相机自报 progress_time > 0 时出现（照机身录像的取景红框） -->
+    <View
+        android:id="@+id/recFrame"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_margin="6dp"
+        android:background="@drawable/frame_rec"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/overlay"
         android:layout_width="match_parent"

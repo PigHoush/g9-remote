@@ -81,6 +81,7 @@ class MainActivity : Activity() {
     private var recMiss = 0
 
     private lateinit var preview: ImageView
+    private lateinit var recFrame: View
     private lateinit var overlay: View
     private lateinit var badge: TextView
     private lateinit var modeChip: TextView
@@ -103,6 +104,7 @@ class MainActivity : Activity() {
         immersive()
 
         preview = find(R.id.preview)
+        recFrame = find(R.id.recFrame)
         overlay = find(R.id.overlay)
         badge = find(R.id.badge)
         modeChip = find(R.id.modeChip)
@@ -190,6 +192,8 @@ class MainActivity : Activity() {
 
     private fun render() {
         val s = screen
+        // 录像红框：照机身——相机自报在录（progress_time > 0）才亮，停了一秒内灭
+        recFrame.visibility = if (s.cam?.recActive == true) View.VISIBLE else View.GONE
         badge.text = when (s.phase) {
             Phase.OFFLINE -> "未连接"
             Phase.CONNECTING -> "连接中"
@@ -263,10 +267,12 @@ class MainActivity : Activity() {
                 render()
             }
         }
-        // 相机面板状态：3 秒一次；拍摄/传输期间不打扰相机
+        // 相机面板状态：平时 3 秒一次；**录像中 800ms 一次**（getstate 本身约 1.03s，收进来才不漏秒），
+        // 让状态行的秒数跟机身屏幕对得上。
+        // 拍摄/传输期间（非 READY）不打扰相机。
         scope.launch {
             while (isActive) {
-                delay(3000)
+                delay(if (recording) 800L else 3000L)
                 if (screen.phase != Phase.READY) continue
                 val cam = runCatching { client.readState() }.getOrNull() ?: continue
                 if (recording) {
@@ -274,11 +280,12 @@ class MainActivity : Activity() {
                     // `progress_time` 录像时按秒递增（标定：真实 24s ↔ 自报 24），停止后即消失
                     if (cam.recActive) {
                         recMiss = 0
-                        update(Phase.READY, "录像中 · 相机自报 ${cam.progressTime} 秒", cam = cam)
+                        Log.i("G9Remote", "rec tick t=${cam.progressTime}")
+                        update(Phase.READY, "REC ${hms(cam.progressTime)}", cam = cam)
                     } else {
                         recMiss++
-                        if (recMiss >= 2) {
-                            log("⚠ 已发录像命令，但 progress_time 连两次为 0——相机没在录")
+                        if (recMiss >= 3) {
+                            log("⚠ 已发录像命令，但 progress_time 连三次为 0——相机没在录")
                             recording = false
                             recMiss = 0
                             update(Phase.READY, "⚠ 相机没在录（progress_time=0，查机身拨盘是否在录像档）", warn = true, cam = cam)
@@ -434,12 +441,13 @@ class MainActivity : Activity() {
                 log("录像开始 -> ${r.take(50)}")
                 recording = ok
                 render()
+                delay(1200)  // 相机起录后要一点时间才出 progress_time，别立刻判失败
                 val cam = runCatching { client.readState() }.getOrNull()
                 update(
                     screen.phase,
                     when {
                         !ok -> "⚠ 相机没接受录像命令"
-                        cam?.recActive == true -> "录像中 · 相机自报 ${cam.progressTime} 秒"
+                        cam?.recActive == true -> "REC ${hms(cam.progressTime)}"
                         else -> "⚠ 命令回了 ok，但相机没报进度（机身拨盘要在录像档）"
                     },
                     warn = !ok || cam?.recActive != true,
@@ -525,6 +533,12 @@ class MainActivity : Activity() {
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /** 把相机自报的秒数格式化成和机身屏幕一样的 00:00:14 */
+    private fun hms(sec: String): String {
+        val n = sec.toIntOrNull() ?: 0
+        return String.format("%02d:%02d:%02d", n / 3600, (n % 3600) / 60, n % 60)
+    }
 
     private fun log(line: String) {
         Log.i("G9Remote", line)

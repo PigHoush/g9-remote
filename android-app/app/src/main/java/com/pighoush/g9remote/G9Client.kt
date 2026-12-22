@@ -609,6 +609,11 @@ class G9Client(
                 val org = ArrayList<String>()
                 val thm = ArrayList<String>()
                 var orgSize = -1L
+                // 视频判定（v1.16.1）：**不能只看"有没有 res"**。
+                // 2026-12-21 那批 22 段 MOV 确实一条 res 都没有；但 2026-12-22 录的新视频
+                // 会带 `CAM_TN`（DTxxxx.JPG 缩略图）+ `CAM_AVC_MP4_ORG` / `CAM_AVC_MOV_ORG`（原片）三四个 res，
+                // 于是被旧规则当成照片 —— 表现就是"视频格没有首帧、没有播放键"，size 却是十几 MB 的视频体量。
+                var pnVideo = false
                 Regex("<res([^>]*)>([^<]+)</res>").findAll(block).forEach { r ->
                     val attr = r.groupValues[1]
                     val url = r.groupValues[2].trim()
@@ -617,35 +622,47 @@ class G9Client(
                     val kind = Regex("PANASONIC\\.COM_PN=([A-Z0-9_]+)")
                         .find(attr)?.groupValues?.get(1)
                     when (kind) {
-                        "CAM_ORG", "CAM_RAW", "CAM_RAW_JPG",
-                        "CAM_HSP_JPG", "CAM_HSP_RAW", "CAM_HSP_RAW_JPG",
                         "CAM_AVC_MP4_ORG", "CAM_AVC_MP4_4K_ORG", "CAM_AVC_MOV_ORG" -> {
+                            org.add(url)
+                            pnVideo = true
+                            if (size > 0) orgSize = size
+                        }
+                        "CAM_ORG", "CAM_RAW", "CAM_RAW_JPG",
+                        "CAM_HSP_JPG", "CAM_HSP_RAW", "CAM_HSP_RAW_JPG" -> {
                             org.add(url)
                             if (size > 0) orgSize = size
                         }
                         "CAM_TN", "CAM_LRGTN" -> thm.add(url)
                         else -> {
-                            if (url.contains("/DO")) org.add(url)
-                            else if (url.contains("/DT") || url.contains("/DS")) thm.add(url)
+                            if (url.contains("/DO")) {
+                                org.add(url)
+                                if (size > 0) orgSize = size
+                            } else if (url.contains("/DT") || url.contains("/DS")) thm.add(url)
                         }
                     }
                 }
-                // 无 res 的条目 = 视频。实测依据（2026-12-21，卡插电脑逐条对照 D:\DCIM\115_PANA）：
-                // 22 段 MOV（P1151622…P1151650）在列表里只有 <item><dc:title>115-1622</dc:title>，
-                // 既没有 <upnp:class name="...">、也没有任何 <res>；而 30 张 JPG 全部带 <res>。
-                // 相机不给视频地址，但文件确实在 http://<cam>:50001/DO<id>.MOV
-                // （实测 Range 取前 1KB → 206，105MB 那段也在）。不是猜：DO+编号+原扩展名，
-                // 照片侧同一规律已验（DO01151600.JPG → 200 / 6,320,640 字节）。
-                val isVideo = org.isEmpty() && thm.isEmpty()
-                val movUrl = if (isVideo) "http://$host:50001/DO$id.MOV" else null
+                // PN 不可靠：2026-12-22 测到录的视频也标成 `CAM_ORG`。所以拿原片 URL 的扩展名再兜一层
+                // （照片侧固定 `.JPG`，视频 `.MOV` / `.MP4`，这条规律在 2026-12-21 逐条对照卡目录时验过）。
+                val orgIsVideo = pnVideo || org.any {
+                    val u = it.uppercase()
+                    u.endsWith(".MOV") || u.endsWith(".MP4")
+                }
+                // **老式条目（无 res）= 视频**：2026-12-21 实测 22 段 MOV（P1151622…P1151650）
+                // 在列表里只有 `<item><dc:title>115-1622</dc:title>`，没有 upnp:class、没有任何 res；
+                // 相机不给地址，但文件确实在 `http://<cam>:50001/DO<id>.MOV`（Range 取 1KB → 206）。
+                // 新固件/新录的条目会带 res，那时靠上面 res 里的 `CAM_AVC_*` 判（orgIsVideo）。
+                val bareVideo = org.isEmpty() && thm.isEmpty()
+                val isVideo = orgIsVideo || bareVideo
+                val movUrl = if (bareVideo) "http://$host:50001/DO$id.MOV" else null
                 G9Item(
                     id, title,
                     originalUrl = org.firstOrNull() ?: movUrl,
-                    // 视频没有 DT/DS 小图，但同一地址带 X-CONVERT: SmallSize 能问到首帧 640×360
+                    // 有 DT/DS 小图就直接用（视频同样有首帧 JPG）；只有裸视频才靠原片地址 + SmallSize 现问首帧
                     thumbUrl = thm.firstOrNull() ?: movUrl,
                     size = orgSize,
                     isVideo = isVideo,
-                    thumbConvert = if (isVideo) "SmallSize" else null
+                    // SmallSize 只对"视频原片"有意义；缩略图本身就是 JPG，带了反而可能被相机拒
+                    thumbConvert = if (isVideo && thm.isEmpty()) "SmallSize" else null
                 )
             }.toList()
             BrowsePage(total, items)

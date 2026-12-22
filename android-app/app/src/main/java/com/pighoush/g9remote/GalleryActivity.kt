@@ -335,6 +335,10 @@ class GalleryActivity : Activity() {
             val total = if (total0 > 0) total0 else items.size
             title.text = if (total > items.size) "共 $total 个 · 显示最新 ${items.size}" else "共 $total 个"
             Log.i(TAG, "目录：content_info total=$total0，取到 ${items.size} 条（$pages 页，起始 $from）")
+            // 视频识别诊断（保留）：视频格没首帧/没播放键时，先看这几行判断它被当成了什么
+            items.take(10).forEach {
+                Log.i(TAG, "  条目 ${it.title} video=${it.isVideo} size=${it.size} org=${it.originalUrl ?: "-"} thumb=${it.thumbUrl ?: "-"}")
+            }
 
             // 手机里已有的同名文件 → 直接标"已存"，不用再下一次
             savedNames = querySavedNames()
@@ -385,7 +389,11 @@ class GalleryActivity : Activity() {
     /** 落进媒体库时用的文件名：相机标题没扩展名，必须按类型补上，播放器/相册才认 */
     private fun savedNameOf(item: G9Client.G9Item): String = when {
         item.title.contains('.') -> item.title
-        item.isVideo -> item.title + ".MOV"
+        // 视频按原片 URL 的真实扩展名落（G9 可录 MOV 也可录 MP4，一律写 .MOV 会让播放器按错了容器解）
+        item.isVideo -> item.title + run {
+            val e = item.originalUrl?.substringAfterLast('.', "")?.uppercase() ?: ""
+            if (e == "MP4" || e == "MOV") ".$e" else ".MOV"
+        }
         else -> item.title + ".jpg"
     }
 
@@ -647,7 +655,10 @@ class GalleryActivity : Activity() {
             val n = client.downloadResume(url, tmp, onProgress)
             if (n <= 0) return false
             val isVideo = item.isVideo || url.endsWith(".MP4", true) || url.endsWith(".MOV", true)
-            val mime = if (isVideo) "video/quicktime" else "image/jpeg"
+            // G9 可录 MOV 也可录 MP4，MIME 要跟着真实容器走，否则相册/播放器识别不对
+            val mime = if (!isVideo) "image/jpeg"
+                       else if (url.endsWith(".MP4", true)) "video/mp4"
+                       else "video/quicktime"
             val rel = if (isVideo) "Movies/G9Remote" else "Pictures/G9Remote"
             val fname = savedNameOf(item)
 

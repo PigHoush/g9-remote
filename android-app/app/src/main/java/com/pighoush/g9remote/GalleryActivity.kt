@@ -305,6 +305,8 @@ class GalleryActivity : Activity() {
             // 相机 DLNA 是**升序**返回（115-1600 → 115-1611 …），第 0 页永远是最老的；
             // 新拍的落在页外 —— 这就是"拍完进相册看不到新文件"的真因。
             // **而 `TotalMatches` 在分页请求里只反映"这一窗口"的条数（实测 total=50），不能拿来判有没有下一页。**
+            // 注意适用范围：这条只在 G9（固件 V3.00）上实测过；S5、GH5 等机型没有验证，
+            // 换机型复测之前不要当通用结论用。
             // 唯一可靠的结束条件是"本页返回条数 < 每页条数"，所以从最新那页起逐页往后取到取完为止。
             // 卡里文件过千时不全取：只回看最新 [maxItems] 条，标题会标出截断。
             val pageSize = 50
@@ -348,7 +350,11 @@ class GalleryActivity : Activity() {
 
             val vCount = items.count { it.isVideo }
             val pCount = items.size - vCount
-            status.text = "图 $pCount / 视频 $vCount"
+            // 口径必须和标题一致：标题写"显示最新 200"时，这里的图/视频也只是这 200 条里的，
+            // 不加这句的话两处数字对不上（标题说共 84 个，底栏加起来只有 200 以内的那部分）
+            status.text =
+                if (total > items.size) "图 $pCount / 视频 $vCount（仅最新 ${items.size}）"
+                else "图 $pCount / 视频 $vCount"
 
             adapterRef = Adapter()
             grid.adapter = adapterRef

@@ -119,6 +119,15 @@ class MainActivity : Activity() {
      * 画面永远吃满整屏，栏是浮在画面上的半透明薄层；单击画面就在这两个状态间切。
      */
     private var chromeOn = true
+    /**
+     * 锁屏（v1.17.0）：当单监视器用。
+     * 锁上之后界面栏全部收走、画面上的点击一律不理，唯一可触摸的是左下角那颗锁图标，
+     * 而且要长按 0.8s 才解锁 —— 短按只抖一下，防止擦拭/搬动屏幕时把锁定解开。
+     */
+    private var screenLocked = false
+    /** 锁图标按下的时刻与"长按判断"协程 */
+    private var lockHoldAt = 0L
+    private var lockHoldJob: Job? = null
     /** 上一帧图传的像素尺寸：相机切模式会换一套尺寸，变了就要重贴红框与 REC */
     private var frameW = 0
     private var frameH = 0
@@ -132,6 +141,8 @@ class MainActivity : Activity() {
     private lateinit var recTime: TextView
     private lateinit var stage: View
     private lateinit var focusReticle: View
+    private lateinit var lockBtn: View
+    private lateinit var lockHint: View
 
     /** 上一次发 touch 对焦的时间（uptimeMillis）。G9 合完一次 AF 前会拒收新命令，用它做冷却 */
     private var lastFocusAt = 0L
@@ -217,6 +228,8 @@ class MainActivity : Activity() {
         recTag = find(R.id.recTag)
         recTime = find(R.id.recTime)
         stage = find(R.id.stage)
+        lockBtn = find(R.id.lockBtn)
+        lockHint = find(R.id.lockHint)
         topBar = find(R.id.topBar)
         linkDot = find(R.id.linkDot)
         linkText = find(R.id.linkText)
@@ -259,12 +272,14 @@ class MainActivity : Activity() {
             // 必须是 onSingleTapConfirmed 而不是 onSingleTapUp：
             // 后者第一下抬手就触发，双击时会先打一次对焦再切栏（两个动作一起发生）
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (screenLocked) return true
                 handleStageTap(e.x, e.y)
                 return true
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                toggleChrome()
+                // 锁定态双击不解锁：解锁只走左下角那颗锁图标的长按
+                if (!screenLocked) toggleChrome()
                 return true
             }
         })
@@ -310,6 +325,44 @@ class MainActivity : Activity() {
         // 单独一个 AF 键反而多一条要维护的路径。
         galleryBtn.setOnClickListener { openGallery() }
         noticeOk.setOnClickListener { noticeBar.visibility = View.GONE }
+
+        // 锁屏（v1.17.0）：点顶栏这颗锁 = 收起全部界面、只留画面，当单监视器用。
+        // 解锁只认左下角那颗锁图标上的长按（LOCK_HOLD_MS）—— 短按只抖一下给提示，
+        // 因为"单监视器"多半摆在三脚架/桌上，擦拭和搬动时手心最容易蹭到它。
+        lockBtn.setOnClickListener {
+            log("锁屏：点击锁定键")
+            setLocked(true)
+        }
+        lockHint.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lockHoldAt = SystemClock.uptimeMillis()
+                    v.animate().scaleX(1.14f).scaleY(1.14f).setDuration(120).start()
+                    lockHoldJob?.cancel()
+                    lockHoldJob = scope.launch {
+                        delay(LOCK_HOLD_MS)
+                        if (screenLocked) setLocked(false)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    lockHoldJob?.cancel()
+                    lockHoldJob = null
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
+                    val held = SystemClock.uptimeMillis() - lockHoldAt
+                    if (screenLocked && held < LOCK_HOLD_MS) {
+                        // 短按：横向抖一下 + 轻振，告诉"要按住不放"
+                        val d = dp(5).toFloat()
+                        v.animate().translationX(d).setDuration(55).withEndAction {
+                            v.animate().translationX(0f).setDuration(55).start()
+                        }.start()
+                        runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(10, 60)) }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
 
         // 点 ⚙ = 拍摄参数面板。拍摄时要改的东西全在这儿，连接诊断不占这个位置。
         find<View>(R.id.moreBtn).setOnClickListener {
@@ -442,16 +495,54 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 返回键先关面板，没有再退出。
-     * 之前没接管，面板开着按返回直接把 App 退了——用户的原话是"版面没法返回"。
+     * 返回键先解锁、再关面板，最后才退出。
+     * 锁定态下返回键必须被吃掉：当监视器时面板/顶部都看不见了，
+     * 一次误触退到桌面等于监视中断。
      */
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (screenLocked) {
+            showFlash("已锁定：长按左下角锁图标解锁", false)
+            return
+        }
         if (panelsOpen()) {
             closePanels()
             return
         }
         super.onBackPressed()
+    }
+
+    /**
+     * 锁屏开关（v1.17.0）。
+     * 锁上 = 收起顶栏与右侧操作列、关掉所有面板、画面上的点击全部不理，
+     * 只在左下角留一颗锁图标：短按抖一下，长按 [LOCK_HOLD_MS] 才解锁。
+     * 相机侧照常图传/录像，锁定只是本地 UI 层的事，不发任何 cam.cgi。
+     */
+    private fun setLocked(on: Boolean) {
+        if (screenLocked == on) return
+        screenLocked = on
+        lockHoldJob?.cancel()
+        lockHoldJob = null
+        if (on) {
+            closePanels()
+            hideFocusReticle()
+            if (chromeOn) toggleChrome()   // 顶栏 + 右侧列一起收走
+            lockHint.visibility = View.VISIBLE
+            lockHint.alpha = 0f
+            lockHint.scaleX = 1f
+            lockHint.scaleY = 1f
+            lockHint.translationX = 0f
+            lockHint.animate().alpha(1f).setDuration(200).start()
+            runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(16, 90)) }
+            log("锁屏：已锁定（长按左下角 ${LOCK_HOLD_MS}ms 解锁）")
+        } else {
+            lockHint.animate().alpha(0f).setDuration(160).withEndAction {
+                if (!screenLocked) lockHint.visibility = View.GONE
+            }.start()
+            if (!chromeOn) toggleChrome()
+            runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(16, 90)) }
+            log("锁屏：已解锁")
+        }
     }
 
     private fun render() {
@@ -1476,6 +1567,8 @@ class MainActivity : Activity() {
      * 3. 点在黑边 → 老行为，切界面栏（画面外本来就不是取景范围）
      */
     private fun handleStageTap(vx: Float, vy: Float) {
+        // 锁定态：画面上的任何点击都不处理（对焦、切栏统统不做）
+        if (screenLocked) return
         if (panelsOpen()) {
             closePanels()
             return
@@ -1829,7 +1922,7 @@ class MainActivity : Activity() {
             cardChip.visibility = View.GONE
             moreOpen = false
         }
-        log(if (chromeOn) "展开界面栏" else "收起界面栏（单击画面恢复）")
+        log(if (chromeOn) "展开界面栏" else "收起界面栏（双击画面恢复）")
     }
 
     /** 把一条栏往上 / 往下滑出去再滑回来，透明度同步 */
@@ -2039,5 +2132,11 @@ class MainActivity : Activity() {
 
         /** 第一次 touch 被 err_reject 时，隔这么久重试一次 */
         private const val FOCUS_RETRY_MS = 450L
+
+        /**
+         * 锁屏态按住多久才算"解锁"。系统默行长按约 500ms，擦拭/搬动屏幕时
+         * 手掌掠过很容易凑满，所以拉长到 0.8s，并配合按下放大给反馈。
+         */
+        private const val LOCK_HOLD_MS = 800L
     }
 }

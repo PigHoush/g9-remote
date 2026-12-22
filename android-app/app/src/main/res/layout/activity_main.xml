@@ -605,15 +605,17 @@
         android:textSize="12sp"
         android:visibility="gone" />
     <!-- 锁屏键（v1.17.0）：**常驻一颗，位置永远不动**。
-         放在左侧垂直居中，与右侧那颗竖排的录制/拍照/相册（actionColumn）左右对称——
-         锁上之后顶栏与右侧列全收走，这颗仍留在原地，只是从"点一下锁"变成"长按解锁"，
-         用户不用记两个位置，也不会误碰右边那颗 ⚙。 -->
+         放在左侧、与右侧操作列最下面那颗「相册」键**同一水平线**（左右对立）。
+         右侧三键实测：录制 [270,424] / 拍照 [463,617] / 相册 [656,810]，相册中心 y=733；
+         这里 48dp 高、marginBottom 102dp（=281px），中心落在 667+66=733，正好对齐。
+         加/减操作列的按钮或间距时，这个 marginBottom 要跟着重算。 -->
     <ImageView
         android:id="@+id/lockHint"
         android:layout_width="48dp"
         android:layout_height="48dp"
-        android:layout_gravity="start|center_vertical"
+        android:layout_gravity="start|bottom"
         android:layout_marginStart="14dp"
+        android:layout_marginBottom="102dp"
         android:alpha="0.75"
         android:background="@drawable/bg_lock_hint"
         android:contentDescription="锁定屏幕（长按解锁）"

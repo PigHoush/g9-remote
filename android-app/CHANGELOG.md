@@ -1,3 +1,21 @@
+## v1.15.1（2026-12-22）—— 拍照不再"请稍后、进 play、图传断 3 秒"
+
+- **现象**：按一次快门，相机机身显示「请稍后」，然后自己进 play，几秒后才回 rec，期间 App 图传黑掉。
+- **真因**：`shoot()` 拍完会 `delay(2000)` → `readModeFromLatestPhoto()` → **DLNA `browse`** 列目录找最新那张
+  → `fetchHead` 读 256KB 头判 ExposureProgram。而 **G9 一收到 Browse 就认为你在浏览相册，主动切 play**
+  （机身显示"请稍后"），浏览完约 3 秒才自己漂回 rec —— 不是 App 发 `playmode`，是相机自己切的。
+  实测日志：`快门已发` → 5s 后 `机身 cammode = play` → 再 3s `cammode = rec` → `图传超时：3 秒内没有收到帧`。
+- **判断**：这段是 v1.12.9「读照片 EXIF 拿真档位」留下的。但档位从 v1.12.12 起已由
+  `getinfo&type=curmenu` 的 `value` **实时直读**，`showMode()` 的优先级是 curmenu > EXIF，
+  EXIF 只是兜底却要每拍一张付 3 秒黑屏 —— 净亏。
+- **改法**：拍照后**不再每张必读 EXIF**，只在 `modeFromCurMenu` 与 `modeFromExif` 都为空
+  （curmenu 一次都没读成功）时才走那条重路。`readModeFromLatestPhoto()` 保留，随时可手动用。
+- **顺带补**：相机按快门那一下会掐断推流，原来靠读 EXIF 之后那句 `startPreview(force)` 顺带恢复；
+  现在单独补一次 `startPreview(force = true)`（只重绑本地 UDP，不碰相机模式），
+  否则图传看门狗要等 9 秒才自愈。
+- 验收：拍一张 → 日志只有 `快门已发：capture ok`，**cammode 全程为 `rec`、零看门狗重启**，
+  图传画面连续、档位仍显示 M。
+
 ## v1.15.0（2026-12-22）—— AF 键改成真·半按快门
 
 - **AF 键语义重做**：原来是"点一下 = 中心锁焦"（走一遍 MF 三明治），手感不像半按。

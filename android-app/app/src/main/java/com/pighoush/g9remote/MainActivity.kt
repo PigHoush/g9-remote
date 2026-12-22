@@ -1529,10 +1529,19 @@ class MainActivity : Activity() {
         if (ok) {
             log("快门已发：capture ok（落盘去相册页核对）")
             update(Phase.READY, flash = "快门已发 · 本机已按 $shots 次", shots = shots, cam = cam)
-            // 照片落盘后从 EXIF 回读档位 —— 这是相机自己写的真值。等 2 秒是为了避开"还没写完就列目录"，
-            // 读到上一张会让档位停在旧值上。读完必须重开推流：访问文件端口会让相机停掉推流。
-            delay(2000)
-            runCatching { readModeFromLatestPhoto() }
+            // v1.15.1：**不再每拍必读 EXIF**。
+            // 读 EXIF 必须先用 DLNA Browse 列目录，而 G9 一收到 Browse 就自己切 play
+            //（机身显示"请稍后"），约 3 秒后才漂回 rec，这期间图传整段断掉 —— 实测日志：
+            //   快门已发 → 5s 后 cammode=play → 再 3s 回 rec → 图传超时 3 秒没有帧。
+            // 而档位已由 curmenu 实时直读（showMode 里优先级高于 EXIF），EXIF 只是兜底。
+            // 所以只在"curmenu 一次都没读到"时才走这条重路子，正常拍摄不再打断图传。
+            if (modeFromCurMenu.isEmpty() && modeFromExif.isEmpty()) {
+                delay(2000)
+                runCatching { readModeFromLatestPhoto() }
+            }
+            // 相机按下快门那一下会把推流掐断（本机侧收不到帧）。原来靠上面读 EXIF 之后那句
+            // startPreview(force) 顺带恢复，现在不读 EXIF 了，这里单独补一次重拉 ——
+            // 成本只有本地 UDP 重绑，不会再让相机切 play。不补的话看门狗要等 9 秒才自愈。
             startPreview(force = true)
         } else {
             log("⚠ 快门失败：${reply.take(80)}")

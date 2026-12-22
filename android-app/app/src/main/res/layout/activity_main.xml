@@ -605,21 +605,24 @@
         android:textSize="12sp"
         android:visibility="gone" />
     <!-- 锁屏键（v1.17.0）：**常驻一颗，位置永远不动**。
-         放在左侧、与右侧操作列最下面那颗「相册」键**同一水平线**（左右对立）。
-         右侧三键实测：录制 [270,424] / 拍照 [463,617] / 相册 [656,810]，相册中心 y=733；
-         这里 48dp 高、marginBottom 102dp（=281px），中心落在 667+66=733，正好对齐。
-         加/减操作列的按钮或间距时，这个 marginBottom 要跟着重算。 -->
+         位置 = 右侧一列的最下面、**相册键的正下方**，与顶栏右上角那颗 ⚙（菜单/设置）**上下对立**。
+         尺寸与 ⚙ **完全同规格**：38dp / padding 10dp / bg_circle（⚙ 是 38dp、padding 10dp、bg_circle）。
+         ⚙ 实测 [2191,28]-[2296,133]（距顶 28px、距右 44px）；这颗锁 marginBottom 10dp=28px、marginEnd 16dp=44px（与 ⚙ 左右各差 0px），
+         即离屏幕上下两边的距离相同，右边沿用操作列那条 14dp 边线。
+         右侧三键实测：录制 [270,424] / 拍照 [463,617] / 相册 [656,810]。
+         刻意不放进 actionColumn：那样整列会重新居中，把录制/拍照/相册三颗全部顶上去。
+         加/减操作列的按钮或间距时，这里的 marginBottom 要跟着重算。 -->
     <ImageView
         android:id="@+id/lockHint"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
-        android:layout_gravity="start|bottom"
-        android:layout_marginStart="14dp"
-        android:layout_marginBottom="102dp"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
+        android:layout_gravity="end|bottom"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="10dp"
         android:alpha="0.75"
         android:background="@drawable/bg_lock_hint"
         android:contentDescription="锁定屏幕（长按解锁）"
-        android:padding="13dp"
+        android:padding="10dp"
         android:src="@drawable/ic_lock" />
 
 </FrameLayout>

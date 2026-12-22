@@ -121,7 +121,7 @@ class MainActivity : Activity() {
     private var chromeOn = true
     /**
      * 锁屏（v1.17.0）：当单监视器用。
-     * 锁上之后界面栏全部收走、画面上的点击一律不理，唯一可触摸的是左下角那颗锁图标，
+     * 锁上之后界面栏全部收走、画面上的点击一律不理，唯一可触摸的是右下角那颗锁图标，
      * 而且要长按 0.8s 才解锁 —— 短按只抖一下，防止擦拭/搬动屏幕时把锁定解开。
      */
     private var screenLocked = false
@@ -279,7 +279,7 @@ class MainActivity : Activity() {
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                // 锁定态双击不解锁：解锁只走左下角那颗锁图标的长按
+                // 锁定态双击不解锁：解锁只走右下角那颗锁图标的长按
                 if (!screenLocked) toggleChrome()
                 return true
             }
@@ -327,7 +327,7 @@ class MainActivity : Activity() {
         galleryBtn.setOnClickListener { openGallery() }
         noticeOk.setOnClickListener { noticeBar.visibility = View.GONE }
 
-        // 锁屏（v1.17.0）：**只有一颗常驻的锁键**（左侧垂直居中，与右侧操作列左右对称）。
+        // 锁屏（v1.17.0）：**只有一颗常驻的锁键**（右侧最下面、相册键正下方，与顶栏 ⚙ 上下对立、同尺寸）。
         // 未锁 → 点一下锁上；已锁 → 必须长按 LOCK_HOLD_MS 才解锁。两种状态同一个位置，
         // 用户不用记两个地方；放在左边也离顶栏那颗 ⚙ 足够远，不会误碰。
         lockHint.setOnTouchListener { v, e ->
@@ -509,7 +509,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (screenLocked) {
-            showFlash("已锁定：长按左侧的锁解锁", false)
+            showFlash("已锁定：长按右下角的锁解锁", false)
             return
         }
         if (panelsOpen()) {
@@ -522,7 +522,7 @@ class MainActivity : Activity() {
     /**
      * 锁屏开关（v1.17.0）。
      * 锁上 = 收起顶栏与右侧操作列、关掉所有面板、画面上的点击全部不理；
-     * 左侧那颗常驻的锁图标留在原地（锁定时更亮），短按抖一下，长按 [LOCK_HOLD_MS] 才解锁。
+     * 右下角那颗常驻的锁图标留在原地（锁定时更亮），短按抖一下，长按 [LOCK_HOLD_MS] 才解锁。
      * 相机侧照常图传/录像，锁定只是本地 UI 层的事，不发任何 cam.cgi。
      */
     private fun setLocked(on: Boolean) {
@@ -540,7 +540,7 @@ class MainActivity : Activity() {
             hideFocusReticle()
             if (chromeOn) toggleChrome()   // 顶栏 + 右侧列一起收走
             runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(16, 90)) }
-            log("锁屏：已锁定（长按左侧锁图标 ${LOCK_HOLD_MS}ms 解锁）")
+            log("锁屏：已锁定（长按右下角锁图标 ${LOCK_HOLD_MS}ms 解锁）")
         } else {
             unlockedAt = SystemClock.uptimeMillis()
             if (!chromeOn) toggleChrome()

@@ -318,6 +318,19 @@
             android:textColor="@color/text_tertiary"
             android:textSize="11sp"
             android:visibility="gone" />
+
+        <!-- App 设置（v1.18.11）：齿轮 = 这个 App 自己的设置（界面缩放 / 连接 / 诊断）。
+             和右侧那颗"参数"键分工：参数改相机，齿轮改 App。放顶栏最右端，
+             因为它不是拍摄动作，不该占右侧操作列的位置。 -->
+        <ImageView
+            android:id="@+id/settingsBtn"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_marginStart="6dp"
+            android:alpha="0.75"
+            android:contentDescription="App 设置"
+            android:padding="5dp"
+            android:src="@drawable/ic_gear" />
     </LinearLayout>
 
     <!-- v1.16.1：底栏（只有 AF 键）整块删除 —— 点画面对焦已经等效于半按快门后锁焦 -->
@@ -509,6 +522,178 @@
         </ScrollView>
     </LinearLayout>
 
+    <!-- App 设置面板（v1.18.11）：点顶栏齿轮展开。这里只放"这个 App 自己的事"——
+         界面缩放、连接与诊断；相机参数不在这儿（那是右侧那颗「参数」键）。
+         界面缩放用**滑条**而不是几档按钮：分段按钮要"长按/反复点"才选得准，
+         在监看屏上手忙时根本不知道按到了哪一段；滑条能看见手指停在哪。 -->
+    <LinearLayout
+        android:id="@+id/settingsPanel"
+        android:layout_width="440dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="64dp"
+        android:background="@drawable/bg_panel"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.1"
+                android:text="App 设置"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/settingsClose"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:background="@drawable/bg_chip"
+                android:gravity="center"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:text="关闭"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="界面缩放"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/scaleValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="×1.00 · 自动"
+                android:textColor="@color/text_primary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <SeekBar
+            android:id="@+id/scaleSeek"
+            android:layout_width="match_parent"
+            android:layout_height="36dp"
+            android:layout_marginTop="6dp"
+            android:max="12"
+            android:progress="4"
+            android:progressTint="@color/accent"
+            android:progressBackgroundTint="@color/stroke"
+            android:thumbTint="@color/text_primary" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="小 80%"
+                android:textColor="@color/text_tertiary"
+                android:textSize="10sp" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="大 140%"
+                android:textColor="@color/text_tertiary"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="只改右侧按钮、参数键和锁槽的大小（按 dp 缩放，画面比例不动）。默认按屏幕最短边自动算，4:3 监看屏会自己放大。"
+            android:textColor="@color/text_tertiary"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/scaleAuto"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_chip"
+            android:gravity="center"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="恢复自动"
+            android:textColor="@color/text_secondary"
+            android:textSize="11sp" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="14dp"
+            android:background="@color/stroke" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/diagEntry"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:text="连接诊断"
+                android:textColor="@color/text_primary"
+                android:textSize="12sp" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/settingsVer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="G9 Remote"
+                android:textColor="@color/text_tertiary"
+                android:textSize="10sp" />
+        </LinearLayout>
+    </LinearLayout>
+
     <!-- 拍摄参数：点 ⚙ 展开。宽度 680dp（1870px）：右侧竖排按钮从 x=2147px 起，
          居中后面板右缘落在 2105px，留 42px 间隙不压按钮。 -->
     <LinearLayout
@@ -616,22 +801,26 @@
         android:textColor="@color/text_primary"
         android:textSize="12sp"
         android:visibility="gone" />
-    <!-- 设置键 ⚙（v1.18.5 搬家）：**不再挂在顶栏里**。
-         4:3 屏（CrystalSky 2048×1536）上它原来贴顶 10dp、离右边 16dp，手指够不到；
-         现在和下面那颗锁键一样，作为根布局的独立子视图放在"右侧操作列"的正上／正下方，
-         运行时由 MainActivity.alignCornerButtons() 把它们对齐到操作列同一条中轴、
-         上下各留 CORNER_GAP_DP 的间距 —— 两键关于操作列中心对称（用户说的"位置对立"）。
+    <!-- 「参数」键（v1.18.5 搬家 / v1.18.11 改语义）：
+         **键上是字，不是图标**——图标再怎么画都会被当成"设置"，而这个键打开的是**相机参数**
+         （ISO / 快门 / 光圈 / 白平衡…）。App 自己的设置已经挪到顶栏齿轮，两者不再混。
+         位置仍和下面那颗锁键一样，作为根布局的独立子视图，运行时由
+         MainActivity.alignCornerButtons() 对齐到操作列同一条中轴、上方留 gap —— 两键关于列中心对称。
          落点用 translationY 实现，所以这里给的是接近屏幕边的初值，只是布局前的占位。 -->
-    <ImageView
+    <TextView
         android:id="@+id/moreBtn"
         android:layout_width="38dp"
         android:layout_height="38dp"
         android:layout_gravity="end|top"
         android:layout_marginEnd="14dp"
         android:background="@drawable/bg_circle"
-        android:contentDescription="设置与日志"
-        android:padding="10dp"
-        android:src="@drawable/ic_sliders" />
+        android:contentDescription="相机参数"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:letterSpacing="0.02"
+        android:text="参数"
+        android:textColor="@color/text_primary"
+        android:textSize="11sp" />
 
     <!-- 锁屏滑动槽（v1.18.6）：一颗常驻的"槽 + 滑块"。
          槽是竖向胶囊；**滑块（lockHint）在槽顶端，槽的另一端（lockTarget）摆着"滑下去会变成哪个状态"的图标**：

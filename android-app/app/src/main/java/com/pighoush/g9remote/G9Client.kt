@@ -736,6 +736,39 @@ class G9Client(
         return last to ""
     }
 
+    // ---------------------------------------------- 对焦：官方那三条（v1.18.7 逆向 LUMIX Sync 1.10.26 得到）
+    //
+    // 官方（`Y0/t.java`、`Y0/C1105g.java`，jadx 反编译）对焦靠三条独立命令，没有半按：
+    //   · `camcmd&value=pushaf`               —— 一次性 AF（等价 AF-ON）
+    //   · `camctrl&type=af_ae_lock&value=on|off` —— AF/AE 锁定（"半按"的等价物）
+    //   · `camcmd&value=touchafrelease`       —— 释放触摸 AF
+    // 别和 v1.13 试过的名字混：当年探的 `af_lock` / `oneshot_af` 全 err_param / err_reject，那是名字不对。
+    //
+    // **但 G9（固件 V3.00）实测这三条用不了**（2026-12-22，小米 Mi 10 Pro 真机）：
+    //   · `pushaf` → 一律 err_critical（focusmode 换 mf / afs / afc 都试过，先 af_ae_lock=on 再 pushaf 也一样）；
+    //   · `af_ae_lock=on` → 时 ok 时 err_reject，不可当功能用。
+    // 所以对焦流程（MainActivity.focusAt）不调用它们，只留给别的机身型号备用。
+
+    /** 一次性 AF（官方 AF-ON）。G9 回 err_critical，不可用。 */
+    suspend fun pushAf(): String = get("camcmd&value=pushaf")
+
+    /**
+     * AF/AE 锁定开关 —— G9 上这就是"半按快门"那个状态（锁住 AF 与 AE，绿框常亮）。
+     *
+     * 时机很关键（2026-12-22 真机对照）：`touch` 之后约 850ms、相机 AFF 还在合焦时发 `on` 会回 ok；
+     * 已经锁着再发 `on` 回 err_reject；focusmode=mf 时也回 err_reject。所以只在"刚点完、正合焦"的窗口里发。
+     */
+    suspend fun afAeLock(on: Boolean): String =
+        get("camctrl&type=af_ae_lock&value=" + if (on) "on" else "off")
+
+    /** 退出用：阻塞发一次 `af_ae_lock=off`，别把相机留在锁焦状态（进程马上被回收，launch 跑不完） */
+    fun afAeLockOffBlocking(timeoutMs: Long = 800) {
+        runCatching { runBlocking { withTimeoutOrNull(timeoutMs) { afAeLock(false) } } }
+    }
+
+    /** 释放触摸 AF（离开触摸对焦态）。 */
+    suspend fun touchAfRelease(): String = get("camcmd&value=touchafrelease")
+
 
     /**
      * 让相机把 RAW 也放进列表（官方 App 也是先开这个才看得到 RAW）。

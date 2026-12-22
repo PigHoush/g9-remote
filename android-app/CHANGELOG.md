@@ -1,3 +1,119 @@
+## v1.18.11（2026-12-22）—— 参数键 / App 设置语义分开 + 界面可缩放（内外等比）+ 相册列数收到 6 以内 + 五件套一套显隐
+
+- **用户原话起点**：①「滑条是很好用的。按钮长按才不确定……长按的时候经常不知道按到什么时候又重新锁了」；
+  ②「相机的参数应该是参数按钮，设置按钮应该是这个 App 的设置」；③「装在 Crystal Sky，就有点偏小……有没有什么办法，
+  或者在设置里面做一个按比例缩放」；④「你放大也要所有的控件组件按比例放大，有一些又大，有一些又小，不统一」；
+  ⑤「未连接相机之前参数的按钮以及锁定的，整一个模块也显示出来了，这个隐藏回去」；
+  ⑥「这五件套消失或者呈现的时机应该是一样才对，现在会先看见参数第 1，然后其他才出现」。
+- **语义拆分**：右侧那颗键从 ⚙ 图标改成**文字「参数」**（38dp 圆、11sp），点它只开**相机参数面板**；
+  App 自己的设置挪到**顶栏最右齿轮 `settingsBtn`**（新建 `ic_gear.xml`）。**删掉"长按 ⚙ 开诊断"整段**（长按在监看屏判不准）。
+- **界面缩放（单一系数 k，不再分宽松/紧凑两套硬分支）**：
+  - 默认自动 `k = clamp(最短边dp / 393, 1.0, 1.40)`：手机 393dp→1.00，CrystalSky 4:3 屏 768dp→1.40；
+  - 设置面板里 `SeekBar` 80%~140%、步进 5%（13 刻度）覆盖自动值，存 `prefs "ui_scale"`（float，缺失/0 = 自动）；
+    `恢复自动` = 删键；面板实时显示 `×1.40 · 自动` / `×1.05`；
+  - 整组基准 `BASE_STACK_DP = 358`（38 参数键 + 14 + 56×3 + 14×2 + 14 + 96 锁槽），`pxOf(baseDp) = baseDp*k*density`；
+    整组超出可用带时 `k = band/density/358` 等比压，夹在 0.75~1.40；
+  - **内外等比**：新增 `applyCornerContentScale(k, density)`，只在 k 变化时重建——参数键字号 `11*k` sp、
+    三颗圆键 padding `15*k`、锁定/解锁图标 padding `10*k`、描边 1.0~1.5k、锐槽圆角 `23*k`、
+    快门用 `LayerDrawable`（外环 3k + 内芯内缩 7k）、`moreBtn/galleryBtn/lockHint` 的 `GradientDrawable` 一并重建。
+    **只有外框放大、内部元素还是原尺寸 = 用户判定的"不统一"，必须同一系数一起走**。
+- **相册列数收到 6 以内**：横屏 `columnOptions()` 从 `6/8/10/12` 改成 **`4/5/6`**（6 是上限，用户「6×6 已经很大了，
+  6×6 之后那些都不要了」；6 之前原来一档都没有，补 4、5 两档大格子）。默认值 8 → **6**；
+  `applyColumns` 里对旧版本存过的 8/10/12 做 `coerceIn(opts.first(), opts.last())` 夹值并回写 prefs，
+  同时修掉"夹值后列宽/`numColumns`/按钮文字仍用入参 c"的隐患，统一改成 cc。竖屏仍 3/4/5。
+- **右侧五件套（参数键 / 录制 / 拍照 / 相册 / 锁槽）只有一套显隐机制**：
+  - 显示条件唯一：`camReady(Phase.READY) && chromeOn && !screenLocked`；
+  - 一个函数 `syncRightChrome(force, dur)` 里对三棵子树的 View 循环（`moreBtnView`、`actionColumn`、`lockTrack`）
+    同帧改 alpha，`CHROME_FADE_MS = 160` 共用；收起界面栏时跟着顶栏 `dur = 190`；
+  - 原来参数键单独 `animate` 淡入、三颗键与锁槽直接改 visibility（瞬时），所以会"参数先到"；
+    现在谁的 alpha 都不许单独动；`toggleChrome()` 里删掉 `slide(actionColumn, …)`
+    （同一个 `ViewPropertyAnimator` 上 translation 与 alpha 互相覆盖），位置只由 k 与`translationY = 0` 决定。
+  - 没就绪时（OFFLINE / CONNECTING / 进相册的 TRANSFERRING）整块不露，黑色占位页只剩顶栏读数 + 右上齿轮。
+- **实测（大疆 CrystalSky ZS600B，2048×1536@320dpi，Android 5.1.1）**：
+  - 自动 ×1.40：`按钮 157，参数键 106，列顶 489，列高 527，槽 269，图标 106，行程 119，槽底 1324`；
+    ×0.95：`106/72/592/374/182/70/82/1175`；×0.80：`90/61/625/326/154/58/70/1127`；`恢复自动` 回 1.40。
+  - 滑条拖动即时生效并落盘，重开 App 保持。
+  - 相册列数键连点：`6 列 → 4 列 → 5 列 → 6 列`（uiautomator 读 `galleryCols` 文本确认）。
+  - 未就绪 / 进相册过渡：右侧整块**全空**（参数键、三键、锁槽都不在）；从相册返回 `已回到取景` 后原样恢复。
+  - 五件套同步性（返回瞬间连抓 4 帧测区域亮度）：f1/f2 参数 2.7 / 录制 1.7 / 相册 2.5 / 锁槽 6.9，
+    f3/f4 = 30.8 / 51.4 / 37.2 / 63.9 —— **没有任何一帧出现"参数亮、三键暗"**。
+- **未在本版验证**：双击画面收起/展开界面栏这条路（adb 两次 `input tap` 间隔 > 300ms 达不到双击判定），
+  `toggleChrome` 只做了代码走通；小米 Mi 10 Pro 与诺基亚 N1 未装本版。
+- **改动文件**：`MainActivity.kt`（缩放字段/`syncRightChrome`/`applyCornerContentScale`/设置面板事件/删除长按 ⚙/锁文案改"把滑块往下滑到底解锁"）、
+  `activity_main.xml`（新增 `settingsPanel` 整段、顶栏 `settingsBtn`、`moreBtn` 改 TextView「参数」）、
+  新建 `ic_gear.xml`、`GalleryActivity.kt`（列数 4/5/6 + 夹值）、`build.gradle`（versionCode 61 / versionName 1.18.11）。
+- **教训**：
+  1. 同一功能组的控件只要**分属不同父容器**，就一定会有人各写一套显隐；必须收敛到一个入口 + 一个时长；
+  2. 用同一份"尺寸基准"缩放时，外框和内部（字号/描边/内边距/圆角）必须同一系数，否则用户一眼看出"不统一"；
+  3. 同一个 `ViewPropertyAnimator` 上同时动 alpha 和 translation 会互相覆盖，两件事要拆开或合并。
+
+## v1.18.10（2026-12-22）—— 4:3 监看屏右侧列"宽松/紧凑"两套排法（**已被 v1.18.11 取代，未单独发布**）
+
+- 目的：让 CrystalSky 这种 4:3 屏与手机窄屏各自有一套手工调过的右侧列尺寸，而不是一套尺寸硬套。
+- 做法：按"屏短边 dp / 是否宽松"分两支，各写死按钮 112/刻度、列顶 572、列高 392、槽 192（4:3 支），
+  手机支沿用旧紧凑值；几何日志按分支打印。
+- 真机（CrystalSky）：`右侧列几何：屏 2048x1536，宽松，按钮 112，列顶 572，列高 392，槽 192，图标 76，行程 84，槽底 1184`，
+  与 v1.18.6 逐像素一致；`uiautomator dump` 量到 topBar 0–141、moreBtn 468–544、actionColumn 572–964
+  （rec 572–684 / shutter 712–824 / gallery 852–964）、lockTrack 992–1184，间距 28px 无重叠。
+- **为什么被取代**：两套硬分支只解决"两个已知屏"，第三个屏比例又是一次手调；而且它只改外框不改内部，
+  用户装到 CrystalSky 上的感受是"偏小、而且有些控件大有些小"。v1.18.11 换成单一系数 k + 内外等比 + 用户可拖滑条，
+  同一份代码覆盖 16:9 手机 / 4:3 监看屏 / 未知比例平板。**这条分支代码已不存在，不留半截。**
+
+## v1.18.9（2026-12-22）—— 改正：G9 的"半按"就是 touch + af_ae_lock，之前的 err_reject 是我时机发错
+
+- **推翻 v1.18.8 的结论**：v1.18.8 写"`af_ae_lock` 在 G9 上用不了、官方口径不成立"是**错的**。
+  错因不是命令不支持，而是**我总在相机忙的时候发**：focusmode=mf 时必拒、已经锁着再锁必拒、AFS 正忙时必拒。
+  用户四次坚持"那一版点下去机身确实出绿框并响"，是对的；我此前用"绿色像素=0"否定用户观察也是错的
+  （绿框只在点击瞬间闪，几秒后采样当然为 0）。
+- **真机对照（小米 Mi 10 Pro + G9 固件 V3.00，一次点按只动一个变量）**：
+  - 相机平时 focusmode 停在 `aff`；`camctrl&type=touch&value=x/y` → `ok`，**机身自己在该点合焦**（绿框 + 响声）；
+  - touch 后 **900ms** 发 `af_ae_lock=on` → **`ok`**（能锁住 AF+AE = 半按态）；用户当场确认"可以半按快门了"；
+  - touch 后 **2500ms** 发同一命令 → `err_reject`（此时已锁着，重复锁被拒）；
+  - `pushaf` 仍然一律 `err_critical`，与半按无关，继续只作别型号备用。
+- **改法（`focusAndLock` → `latchFocus`）**：
+  1. 若 `afAeLatched` → 先 `af_ae_lock=off` 解锁（换点必先解，否则新 touch 与重复锁都被拒）；
+  2. `touch` 移框，让机身 AFF 自己合焦（失败按 450ms 重试一次）；
+  3. `delay(FOCUS_LATCH_MS=850)` → `af_ae_lock=on` 锁住 AF+AE，成功则 `markFocusLocked()`；
+  4. 锁不上 → 回退老四步 `focusAt()` 兜底（保旧机型/相机忙的情况）；
+  5. 连上相机后**无条件** `af_ae_lock=off` 一次（清上次残留，修"进去点不动"）；
+  6. `onDestroy` 里 `afAeLockOffBlocking()` 阻塞解锁，不把相机留在锁态；
+  7. 删掉已失效的 `FOCUS_AF_MS` 常量；`G9Client.afAeLock` 注释改成实测事实，新增 `afAeLockOffBlocking()`。
+- **实测（小米 Mi 10 Pro + G9）**：
+  `移框 (174/648) 用 touch -> ok` → `af_ae_lock=on -> ok`（键盘实、音箱虚）
+  → 再点 `换点取景：先解 AF/AE 锁 -> ok` → `移框 (590/389) -> ok` → `af_ae_lock=on -> ok`（音箱实、键盘虚）。
+- **改动文件**：`MainActivity.kt`（`focusAndLock`/新增 `latchFocus`/新增 `afAeLatched` 字段/连接后解锁/onDestroy 解锁/新增 `FOCUS_LATCH_MS`、删 `FOCUS_AF_MS`）、
+  `G9Client.kt`（`afAeLock` 注释重写 + `afAeLockOffBlocking`）、`build.gradle`（versionCode 59 / versionName 1.18.9）。
+- **教训**：
+  1. 私有协议命令"被拒"要先怀疑**时机与设备状态**（档位、是否已锁、是否正在合焦），别直接判"不支持"；
+  2. 机身灯光/声音这类瞬时反馈，只能在点击瞬间连抓帧/让用户当场确认，事后采样不能当反证；
+  3. 用户对手感的描述（"跟半按快门一样")比我的回包推断可靠——回包只说明命令收下了，手感才说明效果。
+## v1.18.8（2026-12-22）—— 对焦"官方口径"真机证伪，收敛回唯一稳定的四步（附逆向结论）
+
+- **起点**：用户问「是不是没有半按快门那种对焦？你看看官方 app 是怎么实现的」，并接上小米 10 Pro
+  （装的是官方 LUMIX Sync 1.10.26）要求逆向。已把官方包拉到 `_re\panasonic-1.10.26\base.apk`、
+  jadx 全量反编译到 `_re\pana-src\`（2382 个 java），命令集中在 `Y0/t.java` / `Y0/C1105g.java` / `Y0/D.java`。
+- **逆向结论（有效部分）**：
+  - `camcmd&value=pushaf` = 官方 AF-ON（`Y0/t.java:94`）；
+  - `camctrl&type=af_ae_lock&value=on|off` = 官方 AF/AE 锁（`Y0/C1105g.java:184/192`）；
+  - `camctrl&type=touch&value=x/y&value2=on`（新口径）/ `type=touchaf&value=x/y`（老口径），按 capability ≥"2.0" 分叉；
+  - `touchaf_chg_pos`、`touchaf_chg_area`、`touchae_ctrl`、`touchafrelease`、`touch_af_cancel`、`af_area_reset`；
+  - 触摸坐标 0–1000 归一化；**全 App 没有 s1/halfpress 半按命令** —— 官方自己也没真半按。
+- **真机证伪（G9 固件 V3.00，小米 Mi 10 Pro）**：
+  - `pushaf` → 一律 `<result>err_critical</result>`。focusmode 换 **mf / afs / afc 三种都试过**，
+    先 `af_ae_lock=on` 再 `pushaf`（官方 `enterAfMfAssist` 的顺序）也一样被拒；
+  - `af_ae_lock=on` → 时 `ok` 时 `err_reject`（MF 冻焦后、AFS 合焦中都复现过），不能当功能用。
+  - 结论：**这两条官方命令 G9 这代机身不认**，官方 App 对 G9 走的是别的分支（静态逆向看不出来是哪个）。
+- **改法**：删掉 v1.18.7 引入的"官方口径分支 / fallback 记忆 / pushaf 重试"，对焦收敛回唯一一条实测零失败的路径，
+  函数改名为 `focusAt()`（四步：MF 停自发 AF → `touch` 移框 → AFS 合焦 → MF 冻住）；
+  `G9Client` 里 `pushAf()` / `afAeLock()` / `touchAfRelease()` **保留但不再被对焦流程调用**，
+  注释写明"G9 不支持，留给 S1/S5 等型号备用"。同时删掉 `afAeLocked` 字段与 `onDestroy` 里的解锁块。
+- **实测（小米 Mi 10 Pro + G9）**：`对焦 (500/463) 用 touch -> ok` → `锁焦 ok：MF → touch → AFS 合焦 → MF 冻住`，
+  取景框绿描边 + 轻震，画面清晰；UI 未动（⚙ 与锁槽仍关于操作列对称）。
+- **改动文件**：`MainActivity.kt`（`focusAndLock` 只调 `focusAt`、`officialFocus` 删除、`legacyFocus`→`focusAt`、
+  `afAeLocked` 与 onDestroy 解锁块删除）、`G9Client.kt`（`pushAf`/`afAeLock`/`touchAfRelease` 注释改成"G9 不支持"）、
+  `build.gradle`（versionCode 58 / versionName 1.18.8）。
+- **教训**：逆向拿到命令名 ≠ 机身支持。任何协议结论必须过真机回包，`err_critical` 要按"不支持"处理而不是"参数错"。
+
 ## v1.18.6（2026-12-22）—— 锁键变"可见的滑槽"：滑块在槽顶，槽底摆着"滑下去会变成的状态"
 
 - **问题（用户原话）**：「做一个往下滑动的槽，槽的另外一边是锁的logo，这样才有，反之是解开锁的logo」。

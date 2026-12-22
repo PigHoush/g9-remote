@@ -3,8 +3,11 @@ package com.pighoush.g9remote
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -12,6 +15,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
@@ -26,6 +30,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -160,8 +165,23 @@ class MainActivity : Activity() {
     /** 上一次发 touch 对焦的时间（uptimeMillis）。G9 合完一次 AF 前会拒收新命令，用它做冷却 */
     private var lastFocusAt = 0L
 
+    /** 上一次打过的右侧列几何串。layout 回调很密，只有几何真变了才写日志（免得刷屏） */
+    private var lastGeoLog = ""
+    /** 上一次套用的缩放系数：内容（字号/内边距/描边）只在 k 变了时重建一次 */
+    private var lastCornerK = -1f
+    /** 右侧整块（参数键 + 三颗圆键 + 锁槽）当前是否应该露出来；null = 还没算过 */
+    private var lastChromeShown: Boolean? = null
+    /** 相机是否已就绪（Phase.READY）；参数键/锁槽/三颗键只在就绪后才许出现 */
+    private var camReady = false
+    /** 五件套一起淡入淡出的时长（ms）——一个常数，三棵子树共用，不许各自写数 */
+    private val CHROME_FADE_MS = 160L
+
     /** 当前这一轮"点哪锁哪"的协程。连点时取消上一轮，避免两次锁焦互相踩 */
     private var focusJob: Job? = null
+
+    /** 机身是否正处于 AF/AE 锁（= 半按状态）。锁着时再点要先解锁，退出 App 也要解开 */
+    private var afAeLatched = false
+
 
     /** 对焦框的收尾计时（锁焦成功后 400ms 淡出 / 兜底 4s 超时），同一时刻只留一个 */
     private var reticleJob: Job? = null
@@ -199,6 +219,15 @@ class MainActivity : Activity() {
     private lateinit var noticeOk: TextView
     private lateinit var flashBar: TextView
     private lateinit var diagPanel: View
+    /** App 设置面板（v1.18.11，顶栏齿轮）：界面缩放滑条 + 连接诊断入口 */
+    private lateinit var settingsPanel: View
+    private lateinit var settingsBtn: View
+    private lateinit var settingsClose: View
+    private lateinit var scaleSeek: SeekBar
+    private lateinit var scaleValue: TextView
+    private lateinit var scaleAuto: View
+    private lateinit var diagEntry: View
+    private lateinit var settingsVer: TextView
     /** 拍摄参数面板（点 ⚙）。和 [diagPanel]（长按 ⚙）互斥显示 */
     private lateinit var gearPanel: View
     private lateinit var gearState: TextView
@@ -245,6 +274,14 @@ class MainActivity : Activity() {
         lockTrack = find(R.id.lockTrack)
         lockTarget = find(R.id.lockTarget)
         moreBtnView = find(R.id.moreBtn)
+        settingsPanel = find(R.id.settingsPanel)
+        settingsBtn = find(R.id.settingsBtn)
+        settingsClose = find(R.id.settingsClose)
+        scaleSeek = find(R.id.scaleSeek)
+        scaleValue = find(R.id.scaleValue)
+        scaleAuto = find(R.id.scaleAuto)
+        diagEntry = find(R.id.diagEntry)
+        settingsVer = find(R.id.settingsVer)
         // v1.18.5：⚙ 与锁槽对齐到右侧操作列的同一条中轴、上下各 gap，两处关于列中心对称。
         // 用根布局的 layout 变化触发（操作列是 center_vertical，随屏幕高度变；4:3 与手机比例差别很大）。
         (lockTrack.parent as? View)?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -399,23 +436,59 @@ class MainActivity : Activity() {
             }
         }
 
-        // 点 ⚙ = 拍摄参数面板。拍摄时要改的东西全在这儿，连接诊断不占这个位置。
+        // 点「参数」= 拍摄参数面板（改相机）。这个键只干这一件事——
+        // v1.18.11 起"长按打开诊断"取消：长按在监看屏上判不准，诊断属于 App 的事，挪进设置面板。
         find<View>(R.id.moreBtn).setOnClickListener {
             val open = !moreOpen
             moreOpen = open
             gearPanel.visibility = if (open) View.VISIBLE else View.GONE
             diagPanel.visibility = View.GONE
+            settingsPanel.visibility = View.GONE
             fpsChip.visibility = if (open) View.VISIBLE else View.GONE
             cardChip.visibility = if (open) View.VISIBLE else View.GONE
             if (open) openGear()
         }
-        // 长按 ⚙ = 连接诊断面板（IP / 连接 / 完整 / 日志）。拍摄时根本不用打开它。
-        find<View>(R.id.moreBtn).setOnLongClickListener {
-            val open = diagPanel.visibility != View.VISIBLE
-            diagPanel.visibility = if (open) View.VISIBLE else View.GONE
-            moreOpen = false
-            gearPanel.visibility = View.GONE
-            true
+
+        // 顶栏齿轮 = App 设置（界面缩放 / 连接诊断）。和"参数"彻底分开：
+        // 参数改的是相机，这里改的是这个 App 自己怎么看、怎么连。
+        settingsBtn.setOnClickListener {
+            val open = settingsPanel.visibility != View.VISIBLE
+            if (open) {
+                closePanels()
+                syncScaleUi()
+                settingsPanel.visibility = View.VISIBLE
+            } else {
+                settingsPanel.visibility = View.GONE
+            }
+        }
+        settingsClose.setOnClickListener { settingsPanel.visibility = View.GONE }
+        diagEntry.setOnClickListener {
+            settingsPanel.visibility = View.GONE
+            diagPanel.visibility = View.VISIBLE
+        }
+        // 界面缩放滑条：80%~140%，步进 5%。拖动即时生效（只改右侧那组按钮的 dp），松手落盘。
+        // 不用"小/中/大"几档按钮：监看屏上手忙时按不准，也看不出按到了哪一档。
+        scaleSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                val k = progressToScale(p)
+                prefs.edit().putFloat("ui_scale", k).apply()
+                scaleValue.text = "×" + String.format(Locale.US, "%.2f", k)
+                alignCornerButtons()
+            }
+
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                val k = progressToScale(sb?.progress ?: 0)
+                log("界面缩放：×" + String.format(Locale.US, "%.2f", k) + "（手动）")
+            }
+        })
+        scaleAuto.setOnClickListener {
+            prefs.edit().remove("ui_scale").apply()
+            syncScaleUi()
+            alignCornerButtons()
+            log("界面缩放：恢复自动（" + String.format(Locale.US, "×%.2f", autoScale()) + "）")
         }
         find<View>(R.id.logBtn).setOnClickListener {
             logPanel.visibility = if (logPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -477,6 +550,11 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         previewJob?.cancel()
         previewJob = null
+        // 半按锁要解掉：锁着退出，相机停机时还挂着 AF/AE 锁，下次连上画面偏黑/焦点不动
+        if (afAeLatched) {
+            runCatching { client.afAeLockOffBlocking() }
+            afAeLatched = false
+        }
         client.stopLiveView()
         // 退出必须把相机会话放掉：不发 stopstream，相机就一直占着会话，
         // 之后每条命令都回 err_busy/err_reject，直到它断电（PanaControl 实测）。
@@ -520,11 +598,13 @@ class MainActivity : Activity() {
     // 一个地方管"有没有面板开着"和"全关掉"，避免各处 toggle 逻辑走岔
     private fun panelsOpen(): Boolean =
         (::gearPanel.isInitialized && gearPanel.visibility == View.VISIBLE) ||
+            (::settingsPanel.isInitialized && settingsPanel.visibility == View.VISIBLE) ||
             (::diagPanel.isInitialized && diagPanel.visibility == View.VISIBLE)
 
     private fun closePanels() {
         moreOpen = false
         if (::gearPanel.isInitialized) gearPanel.visibility = View.GONE
+        if (::settingsPanel.isInitialized) settingsPanel.visibility = View.GONE
         if (::diagPanel.isInitialized) diagPanel.visibility = View.GONE
         if (::fpsChip.isInitialized) fpsChip.visibility = View.GONE
         if (::cardChip.isInitialized) cardChip.visibility = View.GONE
@@ -538,7 +618,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (screenLocked) {
-            showFlash("已锁定：长按右下角的锁解锁", false)
+            showFlash("已锁定：把右下角的锁往下滑到底解锁", false)
             return
         }
         if (panelsOpen()) {
@@ -572,7 +652,7 @@ class MainActivity : Activity() {
             if (chromeOn) toggleChrome()   // 顶栏 + 右侧列一起收走
             syncMoreBtn()                   // ⚙ 不在顶栏里了，得自己藏
             buzz(16L, 90)
-            log("锁屏：已锁定（按住滑块往下滑到底解锁）")
+            log("锁屏：已锁定（把滑块往下滑到底解锁）")
         } else {
             unlockedAt = SystemClock.uptimeMillis()
             if (!chromeOn) toggleChrome()
@@ -593,43 +673,251 @@ class MainActivity : Activity() {
      * 用 translation 而不是改 margin：操作列是 center_vertical，屏幕高度一变位置就变，
      * 而且锁定时操作列会 GONE —— 布局参数会失效，translation 却是相对"当前布局位置"的稳定偏移。
      */
+    /**
+     * 右侧操作列 + ⚙ + 锁槽的定位（v1.18.10：按屏幕比例选排法，任何比例都不互相压）
+     *
+     * 实测（小米 Mi 10 Pro 2340×1080，密度 2.75）：屏高 1080px、顶栏 192px、操作列 539px(196dp)、
+     * 锁槽 264px(96dp)、⚙ 105px(38dp)。竖排"⚙ + 列 + 槽"要 985px，可用只有 838px ——
+     * 原尺寸在 19.5:9 上根本排不下。之前一版只按"列已上移"算坐标却没真搬列，
+     * 槽就被摆到假想的列底上，压住了相册键（用户实测指出）。
+     *
+     * 现在**只有一套排法**：一个缩放系数 k，所有尺寸 = 基准dp × k（v1.18.11）。
+     * 基准就是 v1.18.6 那套：按钮 56 / gap 14 / 参数键 38 / 槽 96 / 槽内图标 38。
+     * k 的来源：
+     *   1) 用户在 App 设置里拖了滑条 → 用他的值（0.80~1.40）；
+     *   2) 没拖过 → 按屏幕最短边自动：k = 最短边dp / 393，夹在 [1.00, 1.40]。
+     *      手机（393dp）→ 1.00；4:3 监看屏（768dp）→ 1.40，按钮相对屏幕不再显小。
+     * 兜底：算出来的"参数键 + 列 + 槽"若超出可用带，k 等比压到刚好放得下（这样
+     * 极高窄屏上按钮会自己变小，不用再维护一套"紧凑档"常量）。
+     *
+     * 注意：改变控件尺寸会触发下一轮 layout，这一轮只改尺寸就 return，位移留到下一轮算，
+     * 否则拿到的列高/槽高还是旧值（上一版压相册键就是这个坑）。
+     */
     private fun alignCornerButtons() {
+        if (!::actionColumn.isInitialized || !::lockTrack.isInitialized) return
         val root = lockTrack.parent as? View ?: return
         val w = root.width
         val h = root.height
         if (w <= 0 || h <= 0) return
-        if (moreBtnView.height == 0 || lockTrack.height == 0) return   // 还没量过，等下一次 layout 回调
-        val gap = dp(CORNER_GAP_DP)
-        // 操作列几何：三颗 56dp + 两个 gap，垂直居中；列右边缘距屏幕右边 14dp（见布局 actionColumn）
-        val colH = dp(56) * 3 + dp(CORNER_GAP_DP) * 2
-        val colTop = (h - colH) / 2f
-        val colBottom = colTop + colH
-        val colCx = w - dp(14) - dp(56) / 2f
-        moreBaseTy = (colTop - gap - moreBtnView.height) - moreBtnView.top
+        if (moreBtnView.height == 0 || lockTrack.height == 0 || topBar.height == 0) return   // 还没量过
+        val bandTop = (topBar.height + dp(6)).toFloat()
+        val bandBottom = (h - dp(LOCK_BOTTOM_DP)).toFloat()
+        val band = bandBottom - bandTop
+        val density = resources.displayMetrics.density
+
+        // 基准整组高（dp）：参数键 38 + gap 14 + 列(56*3+14*2) + gap 14 + 槽 96 = 358dp
+        val BASE_STACK_DP = 358f
+        var k = effectiveScale()
+        val kFit = (band / density) / BASE_STACK_DP       // 刚好放得下的系数
+        if (k > kFit) k = kFit
+        k = k.coerceIn(MIN_SCALE, MAX_SCALE)
+
+        fun pxOf(baseDp: Float): Int = (baseDp * k * density).roundToInt()
+
+        val btnPx = pxOf(56f)
+        val gapPx = pxOf(CORNER_GAP_DP.toFloat())
+        val morePx = pxOf(38f)
+        val slotPx = pxOf(SLOT_H_DP.toFloat())
+        // 槽内上下留白也按 k 走（XML 里写死 8dp，这里按比例改），图标按槽高反算保证两颗不叠
+        val padPx = (8f * k * density).roundToInt().coerceAtLeast(dp(6))
+        if (lockTrack.paddingTop != padPx || lockTrack.paddingBottom != padPx) {
+            lockTrack.setPadding(lockTrack.paddingLeft, padPx, lockTrack.paddingRight, padPx)
+        }
+        val iconPx = ((slotPx - padPx * 2 - dp(6)) / 2)
+            .coerceAtLeast((26f * k * density).roundToInt())
+
+        // ⚠ 只放大外框、不放大"里面"就不统一（用户实测指出：参数键的字、按钮里的图标、细环都还是原尺寸，
+        // 于是同一列里有的显大有的显小）。所以内外一起按 k 走：字号、内边距、描边粗细、圆角半径全乘 k。
+        applyCornerContentScale(k, density)
+
+        // ① 只改尺寸；改完等下一轮 layout 再算位移
+        var resized = false
+        for (b in arrayOf(recBtn, shutterBtn, galleryBtn)) {
+            if (b.layoutParams.width != btnPx) {
+                b.layoutParams = b.layoutParams.also { it.width = btnPx; it.height = btnPx }
+                resized = true
+            }
+        }
+        if (moreBtnView.layoutParams.width != morePx) {
+            moreBtnView.layoutParams = moreBtnView.layoutParams.also { it.width = morePx; it.height = morePx }
+            resized = true
+        }
+        if (lockTrack.layoutParams.height != slotPx) {
+            lockTrack.layoutParams = lockTrack.layoutParams.also { it.height = slotPx }
+            resized = true
+        }
+        // 槽宽也要跟着 k（XML 写死 46dp）：只高不宽，放大后槽会变成一根细棍
+        val slotWPx = pxOf(46f)
+        if (lockTrack.layoutParams.width != slotWPx) {
+            lockTrack.layoutParams = lockTrack.layoutParams.also { it.width = slotWPx }
+            resized = true
+        }
+        for (iv in arrayOf(lockHint, lockTarget)) {
+            if (iv.layoutParams.height != iconPx) {
+                iv.layoutParams = iv.layoutParams.also { it.height = iconPx; it.width = iconPx }
+                resized = true
+            }
+        }
+        if (resized) {
+            root.post { alignCornerButtons() }
+            return
+        }
+
+        // ② 尺寸定了，算位置：整组（参数键 + 列 + 槽）在"顶栏下沿 … 屏底−10dp"里居中
+        val colH = actionColumn.height.toFloat()
+        if (colH <= 0f) return
+        val total = morePx + gapPx + colH + gapPx + lockTrack.height
+        val stackTop = if (total <= band) bandTop + (band - total) / 2f
+                       else bandTop                       // 越界时贴住上沿（下面的 k 已压过，正常不会到这儿）
+        val colTop = stackTop + morePx + gapPx
+        val colCx = w - dp(14) - btnPx / 2f
+
+        actionColumn.translationY = colTop - actionColumn.top
         moreBaseTx = colCx - (moreBtnView.left + moreBtnView.right) / 2f
-        // 滑槽挂在操作列下面 gap 处（槽顶到相册键下沿的距离 = gap）
-        lockBaseTy = (colBottom + gap) - lockTrack.top
-        lockBaseTx = colCx - (lockTrack.left + lockTrack.right) / 2f
+        moreBaseTy = stackTop - moreBtnView.top
         moreBtnView.translationX = moreBaseTx
         moreBtnView.translationY = moreBaseTy
+        // 滑槽挂在操作列下面 gap 处（槽顶到相册键下沿的距离 = gap）
+        lockBaseTx = colCx - (lockTrack.left + lockTrack.right) / 2f
+        lockBaseTy = (colTop + colH + gapPx) - lockTrack.top
         lockTrack.translationX = lockBaseTx
         lockTrack.translationY = lockBaseTy
         // 滑块在槽里的行程：槽高 − 上下内边距 − 滑块高
         lockTravel = (lockTrack.height - lockTrack.paddingTop - lockTrack.paddingBottom - lockHint.height)
             .coerceAtLeast(0).toFloat()
-    }
-
-    /** ⚙ 现在不在顶栏里，收起界面栏 / 锁定时要自己藏（否则会孤零零留在画面上） */
-    private fun syncMoreBtn() {
-        if (chromeOn && !screenLocked) {
-            moreBtnView.visibility = View.VISIBLE
-            moreBtnView.animate().alpha(1f).setDuration(160).start()
-        } else {
-            moreBtnView.animate().alpha(0f).setDuration(160).withEndAction {
-                if (!chromeOn || screenLocked) moreBtnView.visibility = View.INVISIBLE
-            }.start()
+        // 缩放系数/尺寸/位置变一次就打一行，排查"某台机器按钮贴边/重叠/偏小"时直接看数
+        val geo = "屏 ${w}x$h，缩放 ×" + String.format(Locale.US, "%.2f", k) +
+            (if (scaleFromUser()) "（手动）" else "（自动）") +
+            "，按钮 ${btnPx}，参数键 ${morePx}，列顶 ${colTop.toInt()}，列高 ${colH.toInt()}，槽 ${lockTrack.height}，图标 ${iconPx}，行程 ${lockTravel.toInt()}，槽底 ${(colTop + colH + gapPx + lockTrack.height).toInt()}"
+        if (geo != lastGeoLog) {
+            lastGeoLog = geo
+            log("右侧列几何：$geo")
         }
     }
+
+    /**
+     * 角落控件的"内容"等比缩放（v1.18.11）。
+     *
+     * 只放大外框、里面不动，同一列里就会有的显大有的显小（用户实测指出：参数键的字、
+     * 按钮里的图标、快门细环、槽的圆角都还是原尺寸）。这里把内部要素也乘上 k：
+     * 字号、图标内边距、描边粗细、圆角半径、槽宽。
+     * 只在 k 变了时重建一次背景，避免每帧重建 drawable。
+     */
+    private fun applyCornerContentScale(k: Float, density: Float) {
+        if (k == lastCornerK) return
+        lastCornerK = k
+
+        fun d(v: Float): Int = (v * k * density).roundToInt().coerceAtLeast(1)
+
+        // 参数键：字跟圆一起变
+        (moreBtnView as? TextView)?.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * k)
+
+        // 图标字形 = 边长 − 2×内边距；内边距按 k 走，字形才会跟着圆一起大
+        for (v in arrayOf(recBtn, galleryBtn)) v.setPadding(d(15f), d(15f), d(15f), d(15f))
+        for (v in arrayOf(lockHint, lockTarget)) v.setPadding(d(10f), d(10f), d(10f), d(10f))
+
+        fun oval(solid: Int, strokeW: Float, strokeColor: Int) = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(solid)
+            setStroke(d(strokeW), strokeColor)
+        }
+
+        recBtn.background = oval(0x33FF4B4B.toInt(), 1.5f, 0xFFFF4B4B.toInt())
+        galleryBtn.background = oval(0x73000000, 1f, 0x40FFFFFF)
+        moreBtnView.background = oval(0x73000000, 1f, 0x40FFFFFF)
+        lockHint.background = oval(0x73000000, 1f, 0x4DFFFFFF.toInt())
+        lockTarget.background = null
+
+        // 快门细环：外环 3dp + 内芯四周内缩 7dp，两层都按 k
+        val ring = oval(Color.TRANSPARENT, 3f, 0xFFFFFFFF.toInt())
+        val core = oval(0x26FFFFFF, 0f, Color.TRANSPARENT)
+        shutterBtn.background = LayerDrawable(arrayOf(ring, core)).apply {
+            val inset = d(7f)
+            setLayerInset(1, inset, inset, inset, inset)
+        }
+
+        // 滑槽底：胶囊；圆角 = 半宽（46dp 的一半 = 23dp），描边 1.5dp
+        lockTrack.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(0x59000000)
+            setStroke(d(1.5f), 0x5CFFFFFF)
+            cornerRadius = 23f * k * density
+        }
+    }
+
+    // ---------------------------------------------------------------- 界面缩放（v1.18.11）    // 一个系数管所有角落控件的大小。存 prefs "ui_scale"，0/缺失 = 自动。
+
+    /** 用户是否手动拖过滑条（有存值就算手动） */
+    private fun scaleFromUser(): Boolean = prefs.getFloat("ui_scale", 0f) > 0f
+
+    /** 自动档：按屏幕最短边算。393dp（常见手机）= 1.00，768dp（4:3 监看屏）= 1.40 */
+    private fun autoScale(): Float {
+        val dm = resources.displayMetrics
+        val shortDp = minOf(dm.widthPixels, dm.heightPixels) / dm.density
+        return (shortDp / 393f).coerceIn(MIN_SCALE, MAX_SCALE)
+    }
+
+    /** 当前生效系数：用户设过就用用户的，否则自动 */
+    private fun effectiveScale(): Float {
+        val user = prefs.getFloat("ui_scale", 0f)
+        return if (user > 0f) user.coerceIn(MIN_SCALE, MAX_SCALE) else autoScale()
+    }
+
+    private fun progressToScale(p: Int): Float =
+        (SCALE_MIN_UI + p * SCALE_STEP).coerceIn(MIN_SCALE, MAX_SCALE)
+
+    private fun scaleToProgress(k: Float): Int =
+        ((k - SCALE_MIN_UI) / SCALE_STEP).roundToInt().coerceIn(0, SCALE_PROGRESS_MAX)
+
+    /** 把滑条与数值文案同步到当前生效值（自动档也把滑块摆到"自动算出来的那一段"） */
+    private fun syncScaleUi() {
+        val k = effectiveScale()
+        scaleSeek.progress = scaleToProgress(k)
+        scaleValue.text = "×" + String.format(Locale.US, "%.2f", k) +
+            if (scaleFromUser()) "" else " · 自动"
+        settingsVer.text = "v" + BuildConfig.VERSION_NAME
+    }
+
+    /**
+     * **右侧五件套（参数键 / 录制 / 拍照 / 相册 / 锁槽）只有一套显隐机制（v1.18.11）**。
+     *
+     * 用户原话：「未连接相机之前参数的按钮以及锁定的，整一个模块也显示出来了。这个隐藏回去吧，有点突兀」，
+     * 紧接着又提：「这五件套消失或者呈现的时机应该是一样才对。现在会先看见参数第 1，然后其他才出现。」
+     *
+     * 原因是它们物理上分属三棵子树（actionColumn 里三颗圆键；两张根布局的独立子 View：参数键、锁槽），
+     * 之前各走各的：三颗键与锁槽是直接改 visibility（瞬时），参数键单独 animate alpha（160ms 淡入）——
+     * 于是出现"参数键先/后到"的错位。现在统一成**一个开关 + 同一个 duration + 同一次循环**：
+     *
+     *   显示条件 = camReady（相机就绪）&& chromeOn（界面栏展开）&& !screenLocked（没锁屏）
+     *
+     * 三者在同一帧里一起 alpha 0→1 / 1→0，谁都不许单独动。
+     */
+    private fun syncRightChrome(force: Boolean = false, dur: Long = CHROME_FADE_MS) {
+        val show = camReady && chromeOn && !screenLocked
+        if (!force && lastChromeShown == show) return
+        lastChromeShown = show
+        for (v in arrayOf<View>(moreBtnView, actionColumn, lockTrack)) {
+            v.translationY = 0f          // 位置永远归零：显隐只走 alpha，不跟 slide 抢
+            if (show) {
+                v.visibility = View.VISIBLE
+                v.animate().alpha(1f).setDuration(dur).start()
+            } else {
+                // 反向再来一次时 lastChromeShown 已经翻回 true，旧的 endAction 自然不会把新状态藏掉
+                v.animate().alpha(0f).setDuration(dur).withEndAction {
+                    if (lastChromeShown == false) v.visibility = View.INVISIBLE
+                }.start()
+            }
+        }
+    }
+
+    /** 相机是否就绪 → 只负责改这个事实，然后交给 [syncRightChrome] 一次算完 */
+    private fun syncActionChrome(reveal: Boolean) {
+        camReady = reveal
+        syncRightChrome()
+    }
+
+    /** 收起界面栏 / 锁屏时走同一条路（顶栏那边有自己的 slide，这里只管右侧五件套） */
+    private fun syncMoreBtn() = syncRightChrome()
 
     private fun render() {
         val s = screen
@@ -715,6 +1003,7 @@ class MainActivity : Activity() {
 
         // ---- 快门/相册：什么能用、什么不能用，一律用透明度明说
         val ready = s.phase == Phase.READY
+        syncActionChrome(ready)   // 没就绪 → 右侧整块（参数键 + 三颗键 + 锁槽）一律藏起来
         shutterBtn.alpha = if (ready) 1f else 0.3f
         // 录像中不开相册：进 play 会把录像断掉
         galleryBtn.alpha = if (ready && !recording && !active) 1f else 0.3f
@@ -884,6 +1173,10 @@ class MainActivity : Activity() {
         // 走 cam.cgi，不碰 50001 文件端口，所以**不会**像读 EXIF 那样把推流打断。
         runCatching { readCurMenuMode() }
         startPreview()
+        // 上电归一：上次使用若把相机留在 AF/AE 锁（半按态）里，画面会偏暗、对焦不动。
+        // 连接成功先无条件解一次锁，让每次进来都是干净状态。
+        runCatching { client.afAeLock(false) }
+        afAeLatched = false
         update(Phase.READY, flash = "已就绪", cam = cam)
     }
 
@@ -1767,70 +2060,113 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 点哪锁哪（v1.13.3）—— 四步走，顺序不能换：
-     * 1. 先切 MF，把相机自己的自由 AF 停掉（AFS 里它一直在找焦点，那期间 touch 必被 err_reject）；
-     * 2. MF 下发 touch 移框（只移框、不合焦，正好）；
-     * 3. 开 AFS，让相机按刚移好的框合一次焦；
-     * 4. 等 FOCUS_SETTLE_MS 后切回 MF，把焦点冻住。
+     * 点哪锁哪（v1.18.9：走机身自己的"半按"）
      *
-     * 为什么必须第 4 步：AFS 不半按就不锁焦，相机自己的自由 AF 会在 1~2 秒内把焦点收回到
-     * 它认为的主体上（实测：点完 0.6s 近处清晰 → 2.6s 又糊回远处）。协议里没有 halfpress /
-     * af_lock（全部 err_param，oneshot_af 恒 err_reject），**MF 是这台机器唯一能锁住焦点的开关**。
-     * 顺序也是试出来的：直接"AFS → touch → MF"时，第一次点在自由 AF 期间发 touch 连重试都被拒；
-     * 换成"先 MF 停 AF 再 touch"，同一条命令一次就过。
+     * 真机复核（2026-12-22 22:41，小米 Mi 10 Pro + G9 固件 V3.00）：
+     * 相机的 focusmode 平时停在 `aff`（机身自己会找焦点），此时点一下画面 = touch 移框，
+     * 机身立刻在该点合焦（绿框 + 响声），这是它自己的 AF，不是我们切档位切出来的。
+     * 合焦过程中（touch 后 ~850ms）发 `camctrl&type=af_ae_lock&value=on` 能 **ok**，
+     * 之后 AF 与 AE 一起锁住 —— 这就是机身上"半按快门"的那种状态。
+     * 之前的 err_reject 全是因为时机不对：MF 档下必拒、已锁着再锁必拒、AFS 正忙必拒。
+     * （`pushaf` 依然一律 err_critical，与"半按"无关，只在别型号备用。）
+     *
+     * 所以正式路径改回官方这条：
+     * 1) 若已锁 → 先 `af_ae_lock=off`；
+     * 2) `touch` 移框，让机身自己合焦；
+     * 3) 850ms 后 `af_ae_lock=on` 锁住 AF+AE；
+     * 4) 锁不上（相机忙/别型号不支持）才回退四步 [focusAt] 保底。
      */
     private fun focusAndLock(nx: Int, ny: Int) {
         if (!canOperate()) return
         focusJob?.cancel()
-        focusJob = scope.launch {
-            // 1) 先切 MF 把相机自己的自由 AF 停掉。
-            //    AFS 下相机会持续找焦点，这期间发 touch 一律回 err_reject —— 实测这就是"第一次点没反应"的真因
-            //    （AFS 里连点两下都拒；MF 里同一条 touch 一次就过，零失败）。
-            val m1 = runCatching { client.setSetting("focusmode", "mf") }.getOrNull().orEmpty()
-            if (!m1.contains("<result>ok</result>")) log("停 AF 没回 ok：" + oneLine(m1))
-            delay(FOCUS_ARM_MS)
-            // 2) 移框（MF 下只移框，不合焦，正合适）
-            val known = prefs.getString("touch_style", "").orEmpty()
-            val first = client.touchFocusAt(nx, ny, known)
-            var reply = first.first
-            var used = first.second
-            if (!reply.contains("<result>ok</result>")) {
-                log("对焦第一次被拒（" + oneLine(reply) + "），${FOCUS_RETRY_MS}ms 后重试")
-                delay(FOCUS_RETRY_MS)
-                val second = client.touchFocusAt(nx, ny, known)
-                reply = second.first
-                used = second.second
-            }
-            val ok = reply.contains("<result>ok</result>")
-            // 回包正文以换行开头，不压空白的话 Logcat 会在这里断行，看着像"没回包"（v1.10.0 踩过）
-            val line = oneLine(reply)
-            log("对焦 ($nx/$ny) " + if (used.isEmpty()) "两种写法都没回 ok -> $line" else "用 $used -> $line")
-            if (!ok) {
-                log("对焦被拒：$line")
-                hideFocusReticle()
-                update(screen.phase, flash = "对焦没回 ok", flashError = true)
-                return@launch
-            }
-            if (used.isNotEmpty() && known.isEmpty()) {
-                prefs.edit().putString("touch_style", used).apply()
-                log("对焦写法定为 $used，之后只用这一种")
-            }
-            // 3) 开 AFS 让它按刚移好的框合焦。框已经在位，这一步只需要合，不会再被拒。
-            runCatching { client.setSetting("focusmode", "afs") }
-            // 4) 等它合完再切 MF 冻住。太早切会把合焦过程打断，焦点停在中途更糟。
-            delay(FOCUS_SETTLE_MS)
-            val lr = runCatching { client.setSetting("focusmode", "mf") }.getOrNull().orEmpty()
-            if (lr.contains("<result>ok</result>")) {
-                log("锁焦 ok：MF → touch → AFS 合焦 → MF 冻住")
-                markFocusLocked()
-                // 不再弹"焦点已锁"文字：那句气泡正压在框心、挡住主体，
-                // 绿框 + 一次轻震本身就是"可以按了"的确认（v1.16.1）。
-                update(screen.phase)
-            } else {
-                log("锁焦失败： " + oneLine(lr))
-                hideFocusReticle()
-                update(screen.phase, flash = "锁焦失败 · 点一下画面重试", flashError = true)
-            }
+        focusJob = scope.launch { if (latchFocus(nx, ny)) return@launch; focusAt(nx, ny) }
+    }
+
+    /** 半按式取景：touch 让机身自己合焦 → 850ms 后 af_ae_lock=on 锁住 AF+AE */
+    private suspend fun latchFocus(nx: Int, ny: Int): Boolean {
+        if (afAeLatched) {
+            val off = runCatching { client.afAeLock(false) }.getOrNull().orEmpty()
+            log("换点取景：先解 AF/AE 锁 -> " + oneLine(off))
+            afAeLatched = false
+        }
+        val known = prefs.getString("touch_style", "").orEmpty()
+        val first = client.touchFocusAt(nx, ny, known)
+        var reply = first.first
+        var used = first.second
+        if (!reply.contains("<result>ok</result>")) {
+            delay(FOCUS_RETRY_MS)
+            val second = client.touchFocusAt(nx, ny, known)
+            reply = second.first
+            used = second.second
+        }
+        log("移框 ($nx/$ny) 用 $used -> " + oneLine(reply))
+        if (!reply.contains("<result>ok</result>")) {
+            log("移框被拒 → 回退四步")
+            return false
+        }
+        if (used.isNotEmpty() && known.isEmpty()) prefs.edit().putString("touch_style", used).apply()
+        delay(FOCUS_LATCH_MS)
+        val lock = runCatching { client.afAeLock(true) }.getOrNull().orEmpty()
+        log("af_ae_lock=on -> " + oneLine(lock))
+        if (!lock.contains("<result>ok</result>")) {
+            log("AF/AE 锁没回 ok → 回退四步")
+            return false
+        }
+        afAeLatched = true
+        markFocusLocked()
+        update(screen.phase)
+        return true
+    }
+
+    /** 点按对焦四步（v1.13.3 起，真机零失败）：MF 停自发 AF → touch 移框 → AFS 合焦 → MF 冻住。 */
+    private suspend fun focusAt(nx: Int, ny: Int) {
+        // 1) 先切 MF 把相机自己的自由 AF 停掉。
+        //    AFS 下相机会持续找焦点，这期间发 touch 一律回 err_reject —— 实测这就是"第一次点没反应"的真因
+        //    （AFS 里连点两下都拒；MF 里同一条 touch 一次就过，零失败）。
+        val m1 = runCatching { client.setSetting("focusmode", "mf") }.getOrNull().orEmpty()
+        if (!m1.contains("<result>ok</result>")) log("停 AF 没回 ok：" + oneLine(m1))
+        delay(FOCUS_ARM_MS)
+        // 2) 移框（MF 下只移框，不合焦，正合适）
+        val known = prefs.getString("touch_style", "").orEmpty()
+        val first = client.touchFocusAt(nx, ny, known)
+        var reply = first.first
+        var used = first.second
+        if (!reply.contains("<result>ok</result>")) {
+            log("对焦第一次被拒（" + oneLine(reply) + "），${FOCUS_RETRY_MS}ms 后重试")
+            delay(FOCUS_RETRY_MS)
+            val second = client.touchFocusAt(nx, ny, known)
+            reply = second.first
+            used = second.second
+        }
+        val ok = reply.contains("<result>ok</result>")
+        // 回包正文以换行开头，不压空白的话 Logcat 会在这里断行，看着像"没回包"（v1.10.0 踩过）
+        val line = oneLine(reply)
+        log("对焦 ($nx/$ny) " + if (used.isEmpty()) "两种写法都没回 ok -> $line" else "用 $used -> $line")
+        if (!ok) {
+            log("对焦被拒：$line")
+            hideFocusReticle()
+            update(screen.phase, flash = "对焦没回 ok", flashError = true)
+            return
+        }
+        if (used.isNotEmpty() && known.isEmpty()) {
+            prefs.edit().putString("touch_style", used).apply()
+            log("对焦写法定为 $used，之后只用这一种")
+        }
+        // 3) 开 AFS 让它按刚移好的框合焦。框已经在位，这一步只需要合，不会再被拒。
+        runCatching { client.setSetting("focusmode", "afs") }
+        // 4) 等它合完再切 MF 冻住。太早切会把合焦过程打断，焦点停在中途更糟。
+        delay(FOCUS_SETTLE_MS)
+        val lr = runCatching { client.setSetting("focusmode", "mf") }.getOrNull().orEmpty()
+        if (lr.contains("<result>ok</result>")) {
+            log("锁焦 ok：MF → touch → AFS 合焦 → MF 冻住")
+            markFocusLocked()
+            // 不再弹"焦点已锁"文字：那句气泡正压在框心、挡住主体，
+            // 绿框 + 一次轻震本身就是"可以按了"的确认（v1.16.1）。
+            update(screen.phase)
+        } else {
+            log("锁焦失败： " + oneLine(lr))
+            hideFocusReticle()
+            update(screen.phase, flash = "锁焦失败 · 点一下画面重试", flashError = true)
         }
     }
 
@@ -2067,8 +2403,8 @@ class MainActivity : Activity() {
         chromeOn = !chromeOn
         val dur = 190L
         slide(topBar, up = true, dur = dur)
-        // 右侧操作列跟着底栏一起让位：画面要能整块空出来
-        slide(actionColumn, up = false, dur = dur)
+        // 右侧那条**不再单独 slide**：五件套（参数键/三颗圆键/锁槽）已经交给 syncRightChrome 统一淡出，
+        // 两套动画同时改 actionColumn 会互相盖掉（translation 与 alpha 在同一个 ViewPropertyAnimator 上）。
         // REC 标签跟着顶栏一起让位，不然录像时顶栏一展开就把秒数压住了
         recTag.animate()
             .translationY(if (chromeOn) topBar.height.toFloat() else 0f)
@@ -2083,7 +2419,8 @@ class MainActivity : Activity() {
             moreOpen = false
         }
         log(if (chromeOn) "展开界面栏" else "收起界面栏（双击画面恢复）")
-        syncMoreBtn()   // ⚙ 已移出顶栏，收起/展开要跟着一起显隐
+        // 五件套与顶栏同一个时长一起淡入淡出（force：chromeOn 刚翻过，缓存必须重算）
+        syncRightChrome(force = true, dur = dur)
     }
 
     /** 把一条栏往上 / 往下滑出去再滑回来，透明度同步 */
@@ -2444,6 +2781,13 @@ class MainActivity : Activity() {
         /** touch 之后等这么久再切 MF 冻焦点。太短会打断合焦过程，焦点停在中途更糟 */
         private const val FOCUS_SETTLE_MS = 900L
 
+        /**
+         * 半按式锁焦（v1.18.9）：touch 之后等这么久再发 `af_ae_lock=on`。
+         * 真机对照：900ms 发 = ok（相机 AFF 正在合焦、还没合完，正好能锁）；
+         * 2500ms 发 = err_reject（已锁着，重复锁被拒）。取 850ms 贴着实测那个窗口。
+         */
+        private const val FOCUS_LATCH_MS = 850L
+
         /** 切回 AFS 之后等这么久再发 touch。切模式不是瞬时的，发早了还是旧模式在收命令 */
         private const val FOCUS_ARM_MS = 300L
 
@@ -2459,5 +2803,22 @@ class MainActivity : Activity() {
 
         /** ⚙ / 锁键与右侧操作列之间、以及操作列内部按钮之间的统一间距 */
         private const val CORNER_GAP_DP = 14
+
+        /** 锁槽满高（与布局里 96dp 一致）；槽内图标的上/下限 */
+        private const val SLOT_H_DP = 96
+        private const val SLOT_ICON_DP = 38
+        private const val SLOT_ICON_MIN_DP = 30
+
+        /** 界面缩放（v1.18.11）：滑条 80%~140%，步进 5%（13 个刻度）。
+         *  MIN/MAX 也用于自动档的夹取——4:3 监看屏自动算就是 MAX。 */
+        private const val SCALE_MIN_UI = 0.80f
+        private const val SCALE_STEP = 0.05f
+        private const val SCALE_PROGRESS_MAX = 12          // 0..12 → 0.80..1.40
+        private const val MIN_SCALE = 0.75f
+        private const val MAX_SCALE = 1.40f
+
+        /** 锁槽底边离屏幕底至少留这么多，别贴着手势条/边缘 */
+        private const val LOCK_BOTTOM_DP = 10
     }
 }
+

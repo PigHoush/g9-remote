@@ -145,7 +145,7 @@ class GalleryActivity : Activity() {
         colsBtn = findViewById(R.id.galleryCols)
         colsBtn.setOnClickListener { cycleColumns() }
 
-        cols = prefs.getInt("gallery_cols", if (isLandscape()) 8 else 3)
+        cols = prefs.getInt("gallery_cols", if (isLandscape()) 6 else 3)
         applyColumns(cols)
 
         findViewById<View>(R.id.galleryBack).setOnClickListener { finish() }
@@ -219,8 +219,15 @@ class GalleryActivity : Activity() {
         return dm.widthPixels > dm.heightPixels
     }
 
+    /**
+     * 一屏几列（v1.18.11）。
+     *
+     * 用户定稿：**6 列已经是上限，再密就不看了**，所以横屏砍掉 8/10/12；
+     * 而 6 列之前原来一档都没有（只有 6 起步），所以在前面补 4、5 两档，
+     * 让 4:3 监看屏上也能挑"大格子"。竖屏维持 3/4/5 不变。
+     */
     private fun columnOptions(): List<Int> =
-        if (isLandscape()) listOf(6, 8, 10, 12) else listOf(3, 4, 5)
+        if (isLandscape()) listOf(4, 5, 6) else listOf(3, 4, 5)
 
     private fun cycleColumns() {
         val opts = columnOptions()
@@ -238,14 +245,17 @@ class GalleryActivity : Activity() {
      * 横向空一大截、格子文字被裁。所以按屏宽自己算，再用 STRETCH_COLUMN_WIDTH 均分。
      */
     private fun applyColumns(c: Int) {
-        if (c !in columnOptions()) return applyColumns(columnOptions().first())
-        cols = c
+        // 旧版本存过 8/10/12 的机器：一律夹到当前允许的范围（6 列上限），不要跳回最小档
+        val opts = columnOptions()
+        val cc = c.coerceIn(opts.first(), opts.last())
+        if (cc != c) prefs.edit().putInt("gallery_cols", cc).apply()
+        cols = cc
         val dm = resources.displayMetrics
         val sidePad = dp(14) * 2
         val span = dp(3)
-        val colW = ((dm.widthPixels - sidePad - span * (c - 1)) / c).coerceAtLeast(dp(40))
+        val colW = ((dm.widthPixels - sidePad - span * (cc - 1)) / cc).coerceAtLeast(dp(40))
         cellH = colW * 3 / 4
-        grid.numColumns = c
+        grid.numColumns = cc
         // columnWidth 只当"期望列宽"，实际由 STRETCH_COLUMN_WIDTH 均分到整屏
         grid.columnWidth = 1
         grid.stretchMode = GridView.STRETCH_COLUMN_WIDTH
@@ -254,7 +264,7 @@ class GalleryActivity : Activity() {
             grid.adapter = a      // 改 numColumns 后重挂一次，旧格子才会按新宽度重建
             a.notifyDataSetChanged()
         }
-        colsBtn.text = "$c 列"
+        colsBtn.text = "$cc 列"
     }
 
     // ------------------------------------------------------------------ 列表加载

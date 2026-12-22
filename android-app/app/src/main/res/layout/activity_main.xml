@@ -43,6 +43,15 @@
             android:background="@drawable/frame_rec"
             android:visibility="gone" />
 
+        <!-- 点画面对焦的确认框：位置由代码按手指落点给，700ms 后淡出 -->
+        <View
+            android:id="@+id/focusReticle"
+            android:layout_width="74dp"
+            android:layout_height="74dp"
+            android:layout_gravity="top|start"
+            android:background="@drawable/focus_reticle"
+            android:visibility="gone" />
+
         <!-- 左上 REC：红块 + 相机自己报的秒数，跟机身屏幕同一个数 -->
         <LinearLayout
             android:id="@+id/recTag"

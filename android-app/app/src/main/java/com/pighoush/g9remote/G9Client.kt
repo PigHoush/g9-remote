@@ -756,6 +756,32 @@ class G9Client(
     suspend fun touchShutter(x: Int, y: Int): String =
         get("camctrl&type=touchcapt&value=$x/$y&value2=on")
 
+    /**
+     * 点画面对焦。坐标 0–1000 归一，x 水平、y 垂直。
+     *
+     * 写法有两代，G9 上还没实测出是哪一代（capability 只报了 `touch_command_auto` 与
+     * `af_size_change_pinch`，没说走哪个 type）：
+     *  - 新口径（G9II 等）：`camctrl&type=touch&value=x/y&value2=on`
+     *  - 老口径：`camctrl&type=touchaf&value=x/y`
+     * 传入上次成功的那一种就只试它；不传则两种都试，返回 (回包, 命中的写法)。
+     * 这样一次装机就能定案，不用在界面上做试验开关。
+     */
+    suspend fun touchFocusAt(x: Int, y: Int, style: String = ""): Pair<String, String> {
+        val order = if (style.isNotEmpty()) listOf(style) else listOf("touch", "touchaf")
+        var last = ""
+        for (s in order) {
+            val r = when (s) {
+                "touch" -> get("camctrl&type=touch&value=$x/$y&value2=on")
+                "touchaf" -> get("camctrl&type=touchaf&value=$x/$y")
+                else -> ""
+            }
+            last = r
+            if (r.contains("<result>ok</result>")) return r to s
+        }
+        return last to ""
+    }
+
+
     /** 对焦步进：tele-normal / wide-normal */
     suspend fun focusStep(dir: String): String =
         get("camctrl&type=focus&value=$dir")

@@ -1,4 +1,25 @@
 
+## v1.13.0（2026-12-22）
+
+- **点画面对焦**：点取景画面 = 对焦到该点（协议 `camctrl&type=touch&value=x/y&value2=on`，
+  坐标 0–1000 归一），点处出现白色对焦框，缩一下后 700ms 淡出。只陈述"点到了这里"，
+  不写"已合焦"——相机不回报合焦与否，App 不编。
+- **写法自动定案**：G9 的 capability 只报 `touch_command_auto` / `af_size_change_pinch`，
+  没说走哪一代写法。`touchFocusAt()` 先试 `type=touch`、不行再试 `type=touchaf`
+  （老机型口径），命中哪种就写进 `SharedPreferences("g9remote")` 的 `touch_style`，之后只发这一种。
+  实测 **G9 命中 `touch`**，两种写法回包都是 `<camrply><result>ok</result></camrply>`。
+- **手势重排**：单击画面 = 对焦；**双击 = 收起/展开界面栏**（原来是单击，位置让给对焦）；
+  点在画面黑边上仍按老行为切栏；面板开着时单击仍只收面板（v1.12.5 的退出路径不变）。
+  用 `onSingleTapConfirmed` 而不是 `onSingleTapUp`——后者第一下抬手就触发，双击会先打一次对焦再切栏。
+- **踩坑（重要）**：`preview` 原来挂了 `setOnClickListener`，于是 `preview.clickable=true`
+  把触摸全吃掉，`stage` 的监听器一次也收不到——点画面既不切栏也不对焦（v1.12 及以前一直如此，
+  只是原先切栏也挂在 preview 上所以没暴露）。而且 **`View.setOnClickListener(null)`
+  内部会无条件 `setClickable(true)`**，所以必须**先摘监听器、再 `isClickable=false`**，
+  顺序反了等于没改（实测踩过一次）。
+- 真机（13:27）：点 (900,400) → `对焦 (313/370) 用 touch -> ok`；
+  点 (1650,800) → `对焦 (833/741) 用 touch -> ok`。
+- 未验：对焦框是否真的移动 —— 当时相机取景画面全黑，截图判不了，需在有反差的场景点一下看机身取景屏。
+
 ## v1.12.12（2026-12-22）
 
 - **档位改成实时直读**：`getinfo&type=curmenu` 里父 item 直接带当前值 ——

@@ -1,0 +1,16 @@
+# 构建产物
+app/build/
+build/
+.gradle/
+*.log
+*.apk
+
+# 本机私有（local.properties 含 SDK 路径；任何 key 都不入库）
+local.properties
+*.keystore
+*.jks
+.env
+
+# 改前备份与 IDE
+_bak-*/
+.idea/

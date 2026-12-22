@@ -9,6 +9,7 @@ import android.media.ExifInterface
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -34,6 +35,7 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * G9 Remote —— 松下 G9 的相机远程面板（监看页）。
@@ -126,6 +128,10 @@ class MainActivity : Activity() {
     private lateinit var recTag: View
     private lateinit var recTime: TextView
     private lateinit var stage: View
+    private lateinit var focusReticle: View
+
+    /** 点画面对焦用命中的协议写法（touch / touchaf），一次装机定案后固化 */
+    private val prefs by lazy { getSharedPreferences("g9remote", MODE_PRIVATE) }
     private lateinit var topBar: View
     private lateinit var dock: View
     private lateinit var actionColumn: View
@@ -227,9 +233,26 @@ class MainActivity : Activity() {
         logPanel = find(R.id.logPanel)
         logView = find(R.id.logView)
 
-        // 单击画面就切界面栏（收起 / 展开）。画面本身永远是整屏，所以这里只剩一件事：
-        // 把浮在上面的那两条薄层让开。不做双击、不做"点一下刷 UI"——后者是误触的源头。
-        stage.setOnClickListener { toggleChrome() }
+        focusReticle = find(R.id.focusReticle)
+
+        // 画面手势（v1.13.0）：单击 = 对焦到该点，双击 = 收起/展开界面栏。
+        // 原来"单击切栏"被点画面对焦占掉，所以切栏挪到双击——双击本来就不容易误触。
+        // 面板开着时单击仍然只收面板（v1.12.5 定的退出路径）；点在黑边上仍按老行为切栏。
+        val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            // 必须是 onSingleTapConfirmed 而不是 onSingleTapUp：
+            // 后者第一下抬手就触发，双击时会先打一次对焦再切栏（两个动作一起发生）
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                handleStageTap(e.x, e.y)
+                return true
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                toggleChrome()
+                return true
+            }
+        })
+        stage.isClickable = true
+        stage.setOnTouchListener { _, e -> gestures.onTouchEvent(e) }
 
         // 遮罩盖着时不该能点画面切栏：那不是取景状态
         mask.setOnClickListener { /* 吃掉点击 */ }
@@ -311,9 +334,13 @@ class MainActivity : Activity() {
             probeMode()
             true
         }
-        // 点画面 = 收起面板。面板盖住了大半个取景画面，点画面收起来是最直觉的"返回"，
-        // 不用非得回到右上角再点一次 ⚙
-        preview.setOnClickListener { if (panelsOpen()) closePanels() }
+        // 点画面 = 收起面板 / 对焦（v1.13.0 起统一交给 handleStageTap）。
+        // 以前这里给 preview 挂了 OnClickListener，于是 preview clickable=true 把触摸全吃了，
+        // stage 的监听器一次也收不到——点画面既不切栏也不对焦。必须让它不吃触摸。
+        // 顺序不能反：View.setOnClickListener(null) 内部会无条件 setClickable(true)，
+        // 所以必须先摘监听器、再关 clickable，否则 preview 又把触摸全吃掉（实测踩过）。
+        preview.setOnClickListener(null)
+        preview.isClickable = false
         find<View>(R.id.connectBtn).setOnClickListener {
             client.host = hostField.text.toString().trim().ifEmpty { G9Client.DEFAULT_HOST }
             scope.launch { connect() }
@@ -1491,6 +1518,71 @@ class MainActivity : Activity() {
             log("对焦 -> ${r.take(50)}")
             if (ok) update(screen.phase, flash = "对焦已触发")
             else update(screen.phase, flash = "对焦没有回 ok：${r.take(40)}", flashError = true)
+        }
+    }
+
+    // ---------------------------------------------------------------- 点画面对焦（v1.13.0）
+
+    /**
+     * 画面单击的分流，顺序不能换：
+     * 1. 有面板开着 → 只收面板（v1.12.5 的退出路径）
+     * 2. 点在取景画面内 → 对焦到该点
+     * 3. 点在黑边 → 老行为，切界面栏（画面外本来就不是取景范围）
+     */
+    private fun handleStageTap(vx: Float, vy: Float) {
+        if (panelsOpen()) {
+            closePanels()
+            return
+        }
+        val bmp = (preview.drawable as? BitmapDrawable)?.bitmap
+        val rect = if (bmp != null) stageRect(bmp.width, bmp.height) else null
+        if (rect == null || !rect.contains(vx, vy)) {
+            toggleChrome()
+            return
+        }
+        tapFocus(vx, vy, rect)
+    }
+
+    /** 把屏幕点换算成协议要的 0–1000 归一坐标，然后发对焦 */
+    private fun tapFocus(vx: Float, vy: Float, rect: RectF) {
+        if (!canOperate()) return
+        val nx = (((vx - rect.left) / rect.width()) * 1000f).roundToInt().coerceIn(0, 1000)
+        val ny = (((vy - rect.top) / rect.height()) * 1000f).roundToInt().coerceIn(0, 1000)
+        showFocusReticle(vx, vy)
+        scope.launch {
+            val known = prefs.getString("touch_style", "").orEmpty()
+            val (reply, used) = client.touchFocusAt(nx, ny, known)
+            val ok = reply.contains("<result>ok</result>")
+            // 回包正文以换行开头，不压空白的话 Logcat 会在这里断行，看着像"没回包"（v1.10.0 踩过）
+            val brief = reply.replace(Regex("\\s+"), " ").trim().take(70)
+            log("对焦 ($nx/$ny) " + if (used.isEmpty()) "两种写法都没回 ok -> $brief" else "用 $used -> $brief")
+            if (ok && used.isNotEmpty() && known.isEmpty()) {
+                prefs.edit().putString("touch_style", used).apply()
+                log("对焦写法定为 $used，之后只用这一种")
+            }
+            if (!ok) update(screen.phase, flash = "对焦没回 ok：${reply.take(40)}", flashError = true)
+        }
+    }
+
+    /**
+     * 对焦框落在手指位置，缩一下就淡出。
+     * 只做"点到了这里"的确认 —— 相机不回报合焦与否，App 不编"已合焦"。
+     */
+    private fun showFocusReticle(vx: Float, vy: Float) {
+        val w = if (focusReticle.width > 0) focusReticle.width else dp(74)
+        val h = if (focusReticle.height > 0) focusReticle.height else dp(74)
+        focusReticle.animate().cancel()
+        focusReticle.visibility = View.VISIBLE
+        focusReticle.alpha = 1f
+        focusReticle.x = vx - w / 2f
+        focusReticle.y = vy - h / 2f
+        focusReticle.scaleX = 1.25f
+        focusReticle.scaleY = 1.25f
+        focusReticle.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+        scope.launch {
+            delay(700)
+            focusReticle.animate().alpha(0f).setDuration(220)
+                .withEndAction { focusReticle.visibility = View.GONE }.start()
         }
     }
 

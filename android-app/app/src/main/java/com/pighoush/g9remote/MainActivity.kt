@@ -1216,9 +1216,12 @@ class MainActivity : Activity() {
                 // 大疆 CrystalSky 实测 ISO 行只剩 3200 / 6400 两颗，得一个个点过去才补齐。
                 // allmenu 的 iso 段就是相机自己列的档（auto / i_iso / L100 / L125 / L160 / 200…），
                 // 拿它打底、台账补全，新装即全档；顺序也天然是相机的升序，稳定不乱跳。
-                // 代价：allmenu 不反映机身「ISO 增量」设置，写 1250 这类档会被相机就近吸附，
-                // 靠写入后的回读对比如实提示（v1.10.1 起已有）。
-                ordered += menuOrder(type)
+                //
+                // v1.18.2：但 allmenu 是**全集**，不反映机身的「ISO 增量」设置。
+                // 增量 1EV 时机身只有 200/400/800/1600/3200/6400/12800/25600 这 8 档，
+                // 4000 / 5000 / 1250 这类 1/3 档写进去会被回 err_reject —— 摆在面板上就是
+                // "有这颗但点了没用"。所以先按探测到的步进过滤，只列这台真能写的档。
+                ordered += filterIsoByStep(menuOrder(type))
                 ordered += learned
             }
             "shtrspeed" -> {
@@ -1245,8 +1248,28 @@ class MainActivity : Activity() {
             }
         }
         gearValues[type]?.takeIf { it.isNotEmpty() }?.let { ordered += it }
-        return ordered.map { gearLabelOf(type, it) to it }
+        // 相机明确拒写过的档不再摆出来：当前值永远保留（相机自己停在那档，说明它是活的）
+        val bad = gearStore.blocked(type)
+        val cur = gearValues[type].orEmpty()
+        return ordered.filter { it == cur || it !in bad }.map { gearLabelOf(type, it) to it }
     }
+
+    /**
+     * 按机身 ISO 步进过滤 allmenu 的档位。
+     *
+     * 步进没探测出来（未连接 / 录像档 / 相机拒写）就**不过滤**——宁可多列，也不凭空删档。
+     * 100 / 125 / 160 是扩展低感档，跟「ISO 增量」无关，两种步进下都在。
+     */
+    private fun filterIsoByStep(all: List<String>): List<String> {
+        if (gearStore.isoStep() != "1") return all
+        return all.filter { it in ISO_ALWAYS || it in ISO_STEP_1EV }
+    }
+
+    /** 与步进无关的档：自动 / 智能 ISO / 扩展低感 */
+    private val ISO_ALWAYS = setOf("auto", "i_iso", "100", "125", "160")
+
+    /** ISO 增量 = 1EV 时机身真实可选的主档（allmenu 里 4000 / 5000 / 1250 等都在此列之外） */
+    private val ISO_STEP_1EV = setOf("200", "400", "800", "1600", "3200", "6400", "12800", "25600")
 
     /** 已提示过的快门外表外编码，避免每次重建面板都刷同一句日志 */
     private var unknownShutterNote = ""
@@ -1271,7 +1294,48 @@ class MainActivity : Activity() {
         scope.launch {
             gearCentered.clear()
             if (screen.phase == Phase.READY) refreshGearValues()
+            ensureIsoStep()
             buildGear()
+        }
+    }
+
+    /**
+     * 测一次机身的 ISO 步进（1/3EV 还是 1EV），结论持久化，一台机器只测一次。
+     *
+     * 为什么要试写：协议里没有"ISO 增量"这个可读项（allmenu 37 个 cmd_type 无此项），
+     * 而这一步决定 iso 行该列 27 档还是 8 档 —— 不做就必然要往面板上摆一堆点了没反应的档。
+     * 做法：写 250（1EV 档下根本没有这个值），立刻回读，再把你原来的档还回去。
+     * 拒写（err_reject，例如录像档 / 相机还没放开设置）就**不下结论**，下次再试。
+     */
+    private var isoStepProbing = false
+    private suspend fun ensureIsoStep() {
+        if (gearStore.isoStep() != null || isoStepProbing) return
+        if (screen.phase != Phase.READY || recording || screen.cam?.recActive == true) return
+        isoStepProbing = true
+        try {
+            val cur = attrField(
+                runCatching { client.getSetting("iso") }.getOrNull().orEmpty(), "iso", "value"
+            )
+            val set = runCatching { client.setSetting("iso", "250") }.getOrNull().orEmpty().trim()
+            if (set.contains("err_reject")) {
+                log("ISO 步进探测：写 250 被拒，不判断")
+                return
+            }
+            delay(400)
+            val back = attrField(
+                runCatching { client.getSetting("iso") }.getOrNull().orEmpty(), "iso", "value"
+            )
+            val step = if (back == "250") "1/3" else "1"
+            // 立刻还原：这一步是为了量步进，不是替用户改曝光
+            if (cur.isNotEmpty() && cur != "250") {
+                runCatching { client.setSetting("iso", cur) }
+                delay(250)
+            }
+            gearStore.setIsoStep(step)
+            log("ISO 步进探测：写 250 → 回读 ${back.ifEmpty { "(空)" }} ⇒ 步进 $step（已还原 $cur）")
+            refreshGearValues()
+        } finally {
+            isoStepProbing = false
         }
     }
 
@@ -1493,6 +1557,19 @@ class MainActivity : Activity() {
             // 相机对 setsetting 的回包首字符就是换行，原样截取会让日志看起来像空回包。
             // 更关键的是"回 ok 但值被改"在 G9 上是常态（ISO 步进 1EV 时就近吸附），所以只认回读。
             val setTag = set.replace(Regex("\\s+"), " ").trim().take(120)
+            // v1.18.2：err_reject 是"这本就没有这档"，跟"回 ok 但值被吸附"是两回事。
+            // 过去不区分，拒绝也被报成"相机把 A 改成了 B"，等于把不存在的档说得像存在。
+            // 现在：拒写就记进黑名单并从面板删掉，只留一句"这台没有这档"。
+            if (set.contains("err_reject")) {
+                gearStore.block(type, value)
+                gearBusy = false
+                refreshGearValues()
+                if (type == "iso" || type == "shtrspeed") readExposure() else render()
+                buildGear()
+                log("档位 $title 写 $value → 相机 err_reject，已从列表去掉")
+                update(flash = "$title：这台机身没有 ${label}，已去掉", flashError = true)
+                return@launch
+            }
             // 写入不是立刻可见：最多读 3 轮，读到写入值就停，既不白等也不误判
             var got = ""
             for (i in 0 until 3) {

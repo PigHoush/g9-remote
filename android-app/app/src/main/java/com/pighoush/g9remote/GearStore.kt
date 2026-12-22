@@ -38,6 +38,39 @@ class GearStore(context: Context) {
 
     fun clear(type: String) = sp.edit().remove(type).apply()
 
+    // ------------------------------------------------------------ 拒写名单
+    //
+    // 为什么还要一份"黑名单"：仅靠台账只能记"读到过什么"，记不住"这台不给写什么"。
+    // G9 写不进的档会回 err_reject（例如 ISO 增量为 1EV 时写 4000），不记下来的话
+    // 每次重建面板又会把这些档摆回去，用户就得一次次点、一次次被拒。
+    // 口径：**只有相机明确回 err_reject 才进名单**，被吸附（回 ok 但值变了）不算——
+    // 吸附说明这档是活的，只是机身就近选了邻近档。
+
+    fun block(type: String, raw: String) {
+        val v = raw.trim()
+        if (v.isEmpty()) return
+        val cur = blocked(type)
+        if (v in cur) return
+        sp.edit().putString(badKey(type), (cur + v).joinToString(SEP)).apply()
+    }
+
+    fun blocked(type: String): Set<String> =
+        sp.getString(badKey(type), "").orEmpty().split(SEP).filter { it.isNotEmpty() }.toSet()
+
+    fun clearBlocked(type: String) = sp.edit().remove(badKey(type)).apply()
+
+    // ------------------------------------------------------------ ISO 步进
+    //
+    // 协议里没有"ISO 增量（1/3EV / 1EV）"这个可读项（allmenu 的 37 个 cmd_type 里没有），
+    // 所以只能拿一次试写反推：写 250（1EV 档下不存在的值），能被收下就是 1/3 步进。
+    // 结论持久化，一台机器只测一次。
+
+    fun isoStep(): String? = sp.getString(KEY_ISO_STEP, null)
+
+    fun setIsoStep(step: String) = sp.edit().putString(KEY_ISO_STEP, step).apply()
+
+    private fun badKey(type: String) = "$type#bad"
+
     /**
      * iso 升序（auto/i_iso 排最前）；
      * shtrspeed 按 APEX 分子排，但显示顺序要"从快到慢"，所以取负——raw 越大快门越慢。
@@ -65,5 +98,6 @@ class GearStore(context: Context) {
 
     private companion object {
         const val SEP = "|"
+        const val KEY_ISO_STEP = "meta#iso_step"
     }
 }

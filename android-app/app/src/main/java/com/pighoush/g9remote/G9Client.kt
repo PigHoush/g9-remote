@@ -252,7 +252,7 @@ class G9Client(
         return ok
     }
 
-    /** 发一次快门。返回 ok **不代表拍到**，必须配合 [detectNewItems] 判定 */
+    /** 发一次快门。返回 ok **不代表拍到**（G9 上 ok 只说明命令收下了），落盘与否去相册页核对 */
     suspend fun capture(): String = get("camcmd&value=capture")
 
     suspend fun recStart(): String = get("camcmd&value=video_recstart")
@@ -261,8 +261,6 @@ class G9Client(
     /** B 门：capture 开始曝光、capture_cancel 结束（libgphoto2 lumix 驱动的用法） */
     suspend fun captureCancel(): String = get("camcmd&value=capture_cancel")
 
-    /** 图传分辨率档位，先只读——不确定 G9 认哪些值，写完必须回读确认 */
-    suspend fun liveViewSize(): String = getSetting("liveviewsize")
     suspend fun toPlayMode(): String = get("camcmd&value=playmode")
     suspend fun toRecMode(): String = get("camcmd&value=recmode")
 
@@ -315,22 +313,6 @@ class G9Client(
 
     /** 当前模式（rec / play）。**相机会自己掉回 play**，连拍循环里必须逐张复核。 */
     suspend fun currentMode(): String = pickField(getState(), "cammode")
-
-    /**
-     * 是否正在写卡。`sd_access` 拍下后翻 `on`、写完回落 `off`（实测约 2.2 秒）。
-     * 这是**唯一能判"这张写完了吗"的信号**：`operate` 全程恒 `enable/enable`，完全没用。
-     */
-    suspend fun isCardWriting(): Boolean = pickField(getState(), "sd_access") == "on"
-
-    /** 轮询等写卡结束。返回实际等待毫秒数；超时返回 -1。 */
-    suspend fun waitCardIdle(maxMs: Long = 9000): Long {
-        val t0 = System.currentTimeMillis()
-        while (System.currentTimeMillis() - t0 < maxMs) {
-            if (!isCardWriting()) return System.currentTimeMillis() - t0
-            delay(250)
-        }
-        return -1
-    }
 
     /**
      * 轮询 `cammode` 直到等于 [want]。**等状态，不等时钟**——G9 的模式切换实测 3.3 s 到 5 s 以上不等，
@@ -670,23 +652,6 @@ class G9Client(
         }
     }
 
-    /** 只看总数（判有没有新文件用这个），失败返回 -1 */
-    suspend fun totalMatches(): Int = browse().total
-
-    suspend fun listItems(count: Int = 50): List<G9Item> = browse(count).items
-
-    /**
-     * 判"刚才那一张到底拍没拍到"的**唯一可靠方法**：
-     * 拍前记 id 集合，拍后重新列目录，看有没有新 id。
-     * `sd_access` / `remaincapacity` / `total_content_number` 三个信号在 G9 上都不可靠。
-     */
-    suspend fun detectNewItems(before: Set<String>, waitMs: Long = 2500): List<G9Item> {
-        delay(waitMs)
-        val after = listItems()
-        return after.filter { it.id !in before }
-    }
-
-    /** 取一张图到内存（相册页的 DS/DT 缩略图用，不落盘） */
     /**
      * 取一小段字节（缩略图用）。
      *
@@ -717,37 +682,7 @@ class G9Client(
         }
     }
 
-    /**
-     * 只取文件头部若干字节（HTTP `Range`）。
-     *
-     * 用途：读照片 EXIF 的 ExposureProgram（相机自己写的曝光模式），而 EXIF 的 APP1 段就在文件最前面几 KB。
-     * 为读一个字节的档位去拉 6 MB 的原片不值得 —— `Range: bytes=0-262143` 拿 256 KB 足够，
-     * 相机侧实测回 206 Partial Content。
-     */
-    suspend fun fetchHead(url: String, bytes: Int = 262144): ByteArray? = withContext(Dispatchers.IO) {
-        var conn: HttpURLConnection? = null
-        try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 15000
-                setRequestProperty("Connection", "close")
-                setRequestProperty("User-Agent", "LUMIX Sync")
-                setRequestProperty("Range", "bytes=0-${bytes - 1}")
-                if (sessionId.isNotEmpty()) setRequestProperty("X-SESSION_ID", sessionId)
-            }
-            if (conn.responseCode !in 200..206) return@withContext null
-            conn.inputStream.use { it.readBytes() }
-        } catch (e: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
-        }
-    }
-
     // ---------------------------------------------------------------- 对焦（相机有才调）
-
-    /** 一键 AF */
-    suspend fun oneShotAf(): String = get("camcmd&value=oneshot_af")
 
     /**
      * 触摸对焦的**按住/松开**两态。`value2` 不是固定值，而是一对：
@@ -759,17 +694,6 @@ class G9Client(
      */
     suspend fun touchHold(x: Int, y: Int, held: Boolean): String =
         get("camctrl&type=touch&value=$x/$y&value2=" + if (held) "on" else "off")
-
-    /**
-     * 触摸对焦/触摸快门。坐标按 0–1000 归一（协议口径），不是像素。
-     * `camctrl&type=touch` 是设对焦框，`type=touchcapt` 是"对焦到该点并拍照"，
-     * 两种写法在不同机型上表现不同，G9 上待实测。
-     */
-    suspend fun touchFocus(x: Int, y: Int): String =
-        get("camctrl&type=touch&value=$x/$y&value2=on")
-
-    suspend fun touchShutter(x: Int, y: Int): String =
-        get("camctrl&type=touchcapt&value=$x/$y&value2=on")
 
     /**
      * 点画面对焦。坐标 0–1000 归一，x 水平、y 垂直。
@@ -797,10 +721,6 @@ class G9Client(
     }
 
 
-    /** 对焦步进：tele-normal / wide-normal */
-    suspend fun focusStep(dir: String): String =
-        get("camctrl&type=focus&value=$dir")
-
     /**
      * 让相机把 RAW 也放进列表（官方 App 也是先开这个才看得到 RAW）。
      * 不开的时候 RAW 项在目录里没有原图 URL。
@@ -819,39 +739,6 @@ class G9Client(
             .find(r)?.groupValues?.get(1)?.toIntOrNull() ?: -1
         n to r
     }
-
-    /** 下载原图到本地文件，返回字节数 */
-    suspend fun download(url: String, dest: File, onProgress: (Long) -> Unit = {}): Long =
-        withContext(Dispatchers.IO) {
-            var conn: HttpURLConnection? = null
-            try {
-                conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10000
-                    readTimeout = 60000
-                    setRequestProperty("Connection", "close")
-                    // 官方 LUMIX Sync 就是这么取的：带它的 UA 和会话头，相机会在 X-FILE_SIZE 里给真实字节数
-                    setRequestProperty("User-Agent", "LUMIX Sync")
-                    if (sessionId.isNotEmpty()) setRequestProperty("X-SESSION_ID", sessionId)
-                }
-                var total = 0L
-                conn.inputStream.use { input ->
-                    dest.outputStream().use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                            total += n
-                            onProgress(total)
-                        }
-                    }
-                }
-                total
-            } finally {
-                conn?.disconnect()
-            }
-        }
 
     /**
      * 断点续传式下载（照片、视频都走这条）。

@@ -5,7 +5,6 @@ import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
@@ -17,7 +16,6 @@ import android.widget.BaseAdapter
 import android.widget.FrameLayout
 import android.widget.GridView
 import android.widget.ImageView
-import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -299,24 +297,44 @@ class GalleryActivity : Activity() {
             // RAW 要先让相机愿意发，否则 RAW 项在目录里没有原图 URL
             runCatching { client.enableRawSend(true) }
 
-            val page = runCatching {
-                // 相机 DLNA 是**升序**返回（115-1600 → 115-1611 …），只取第 0 页永远是最老的 50 个，
-                // 新拍的落在页外 —— 这就是"拍完进相册看不到新文件"的真因。
-                // 先问总数，从最后一页开始取，再把这一页倒过来（新 → 旧）。
-                var total0 = info?.first ?: -1
-                // contentInfo 会回 err_busy（相机被图传/轮询占着），这时退回用 browse 自带的 TotalMatches 探总数
-                if (total0 <= 0) total0 = runCatching { client.browse(1, 0).total }.getOrDefault(-1)
-                val start = if (total0 > 50) total0 - 50 else 0
-                client.browse(50, start)
-            }.getOrNull()
-            if (page == null) {
-                status.text = "读不到目录（相机可能没在 play 模式）"
-                title.text = "卡上文件"
+            // 总数只认 contentInfo 的 `total_content_number`（相机媒体库真值）；
+            // 拿不到（相机忙时回 err_busy）才退回 Browse 的 TotalMatches 兜底。
+            var total0 = info?.first ?: -1
+            if (total0 <= 0) total0 = runCatching { client.browse(1, 0).total }.getOrDefault(-1)
+
+            // 相机 DLNA 是**升序**返回（115-1600 → 115-1611 …），第 0 页永远是最老的；
+            // 新拍的落在页外 —— 这就是"拍完进相册看不到新文件"的真因。
+            // **而 `TotalMatches` 在分页请求里只反映"这一窗口"的条数（实测 total=50），不能拿来判有没有下一页。**
+            // 唯一可靠的结束条件是"本页返回条数 < 每页条数"，所以从最新那页起逐页往后取到取完为止。
+            // 卡里文件过千时不全取：只回看最新 [maxItems] 条，标题会标出截断。
+            val pageSize = 50
+            val maxItems = 200
+            val from = if (total0 > maxItems) total0 - maxItems else 0
+            val collected = ArrayList<G9Client.G9Item>()
+            var start = from
+            var pages = 0
+            while (pages < 4 && collected.size < maxItems) {
+                val p = runCatching { client.browse(pageSize, start) }.getOrNull() ?: break
+                pages++
+                if (p.items.isEmpty()) break
+                collected += p.items
+                start += p.items.size
+                if (p.items.size < pageSize) break
+            }
+            if (collected.isEmpty()) {
+                if (total0 == 0) {
+                    status.text = "卡上没有文件"
+                    title.text = "共 0 个"
+                } else {
+                    status.text = "读不到目录（相机可能没在 play 模式）"
+                    title.text = "卡上文件"
+                }
                 return@launch
             }
-            items = page.items.reversed()
-            val total = if (page.total >= 0) page.total else (info?.first ?: -1)
-            title.text = if (total >= 0) "共 $total 个" else "卡上文件"
+            items = collected.reversed()
+            val total = if (total0 > 0) total0 else items.size
+            title.text = if (total > items.size) "共 $total 个 · 显示最新 ${items.size}" else "共 $total 个"
+            Log.i(TAG, "目录：content_info total=$total0，取到 ${items.size} 条（$pages 页，起始 $from）")
 
             // 手机里已有的同名文件 → 直接标"已存"，不用再下一次
             savedNames = querySavedNames()
@@ -326,11 +344,7 @@ class GalleryActivity : Activity() {
 
             val vCount = items.count { it.isVideo }
             val pCount = items.size - vCount
-            status.text = when {
-                items.isEmpty() && total == 0 -> "卡上没有文件"
-                items.isEmpty() -> "没解析出条目（目录结构可能不同）"
-                else -> "图 $pCount / 视频 $vCount"
-            }
+            status.text = "图 $pCount / 视频 $vCount"
 
             adapterRef = Adapter()
             grid.adapter = adapterRef

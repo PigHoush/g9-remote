@@ -93,16 +93,4 @@ object Apex {
         val sign = if (v > 0) "+" else ""
         return sign + String.format(Locale.US, "%.1f", v)
     }
-
-    /** 可点的快门档：标称 + 要写给相机的 `分子/256` */
-    val shutterOptions: List<Pair<String, String>> by lazy {
-        SHUTTER_STOPS.mapIndexed { idx, label -> label to shutterRaw(idx) }
-    }
-
-    /**
-     * 标称档 → 写回编码，正好是 [shutter] 的逆运算：`raw = (13 - idx/3) * 256`。
-     * 实证对齐：index 18 `1/125` → `1792/256`；index 39 `1"` → `0/256`；末项 `60"` → `-1536/256`
-     * 三条都与 2026-12-21 探底读到的原值一模一样。
-     */
-    private fun shutterRaw(idx: Int): String = Math.round((TV_TOP - idx / 3.0) * 256).toString() + "/256"
 }

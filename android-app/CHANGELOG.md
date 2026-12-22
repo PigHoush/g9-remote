@@ -1,3 +1,33 @@
+## v1.16.0（2026-12-22）—— 迭代残余大扫除：删 EXIF 链路与 8 个死函数
+
+- **由来**：v1.15.1 把"拍照必读 EXIF"改成"curmenu 读不到才读"，但**整条 EXIF 兜底链路的代码还在**。
+  档位从 v1.12.12 起就是 curmenu 实时直读，EXIF 这条永远不会再走到，属于净占体积和阅读成本的残余。
+  实测代价还在：只要走到它，就是一次 DLNA `Browse` → 相机切 play → 图传断 3 秒。**整条删掉。**
+- **删掉的代码（MainActivity）**：`modeFromExif` 字段、`readModeFromLatestPhoto()`、`unlockFocus()`
+  （AF 键早在 v1.15.0 改半按，长按解锁已无入口）、`addGearReadonly()`（无调用）、`ExifInterface` import。
+- **删掉的代码（G9Client）**：`fetchHead()`（只为读 EXIF 而写）、`oneShotAf()`（G9 恒 err_reject）、
+  `touchFocus()` / `touchShutter()`（被 `touchHold` / `touchFocusAt` 取代）、`focusStep()`
+  （MF 步进，G9 在 AFC 与 MF 下均 err_reject）、`totalMatches()`、`detectNewItems()` + `listItems()`、
+  `download()`（被 `downloadResume` 完全取代）、`isCardWriting()` + `waitCardIdle()`、`liveViewSize()`。
+  全部经引用计数复核：**定义之外零调用点**。
+- **删掉的代码（Apex）**：`shutterOptions` + `shutterRaw()` —— 给"点选快门档"预留的写回表，UI 从没做过。
+- **删掉的资源**：`bg_pill_red.xml`（停止键旧底色，现用 `bg_circle_red`）、`ic_download.xml`（无引用）；
+  `GalleryActivity` 两个未用 import（`GradientDrawable`、`LinearLayout`）。
+- **保留的判断**：`isCardWriting` 用的 `sd_access` 仍是 G9 上唯一可靠的"写卡完成"信号，协议事实记在
+  `g9-remote-android` 技能里，需要时三行可重写，不留代码。
+- **验收（真机 130e6814，接 G9 V3.00）**：启动 → 点对焦 `touch ok` + `锁焦 ok`；AF 键按 1203ms →
+  `半按 down touch on` / `半按 up touch off`；按快门 → `capture ok`，t+2s `cammode=rec / sd_access=on /
+  remaincapacity 5101→5100`，t+7s `cammode=rec / sd_access=off`，零看门狗重启；进相册 → 共 50 个、
+  可传 47、首格就是刚拍的 `115-1603`，底栏 `图 36 / 视频 14`。
+- **附带修掉一个数字谎报（v1.14.0 埋的）**：相册标题 `共 N 个` 用的是 DLNA 回包的 `TotalMatches`，
+  而 G9 在分页请求里只回**当前窗口**的条数（`total=50`），不是卡上真总数；列表也只取一页 50 个。
+  实测相机真实总数 84，界面却说"共 50 个"。改成：
+  - 总数只认 `get_content_info` 的 `total_content_number`（=84，相机媒体库真值），失败才退回 `TotalMatches`；
+  - 列表从最新那页起**逐页往后取到"本页不足 50 条"为止**（`TotalMatches` 不能判有没有下一页），
+    上限 200 条，超了标题写 `共 84 个 · 显示最新 200`。
+  - 验收日志：`目录：content_info total=84，取到 84 条（2 页，起始 0）`；界面 `共 84 个 · 可传 54 · 已存 30`、底栏 `图 60 / 视频 24`。
+- 共 **-8 个函数 / -2 个 drawable / -2 个 import**，编译 0 warning（除 `retry`/`tries` 两个既有的冗余初始化提示，未动逻辑）。
+
 ## v1.15.1（2026-12-22）—— 拍照不再"请稍后、进 play、图传断 3 秒"
 
 - **现象**：按一次快门，相机机身显示「请稍后」，然后自己进 play，几秒后才回 rec，期间 App 图传黑掉。

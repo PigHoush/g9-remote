@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
-import android.media.ExifInterface
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -816,8 +815,6 @@ class MainActivity : Activity() {
     private val modeWin = ArrayDeque<Pair<String, String>>()
     /** 从"谁在自动变"推出来的档位。只能推出 A / S / P —— 推不出 M（静止场景下 A 也会一动不动）。 */
     private var modeFromBehavior = ""
-    /** 照片 EXIF 的 ExposureProgram 换算出来的档位。这是相机自己写的真值，只是滞后到"最近一次拍摄"。 */
-    private var modeFromExif = ""
     /**
      * `getinfo&type=curmenu` 里 `menu_item_id_recmode` 的 value 换算出来的档位。
      * **这是实时真值**：只读 cam.cgi、不碰文件端口、不断流、不用拍照（v1.12.12 实测）。
@@ -860,13 +857,12 @@ class MainActivity : Activity() {
         showMode()
     }
 
-    /** 显示优先级：主动探测（刚测过，最可信）> curmenu 直读（实时真值）> 拍摄 EXIF（真值但滞后）> 行为观察 > 「—」 */
+    /** 显示优先级：主动探测（刚测过，最可信）> curmenu 直读（实时真值）> 行为观察 > 「—」 */
     private fun showMode() {
         if (!::modeGuessValue.isInitialized) return
         val shown = when {
             modeProbing -> "…"
             modeFromCurMenu.isNotEmpty() -> modeFromCurMenu
-            modeFromExif.isNotEmpty() -> modeFromExif
             modeFromBehavior.isNotEmpty() -> modeFromBehavior
             else -> ""
         }
@@ -909,46 +905,6 @@ class MainActivity : Activity() {
         }
         showMode()
         return letter.isNotEmpty()
-    }
-
-    /**
-     * 从**最近一张照片的 EXIF** 读档位。这是相机自己写进文件的 ExposureProgram：
-     * 1 = 手动(M)、2 = 程序(P)、3 = 光圈优先(A)、4 = 快门优先(S)。
-     *
-     * 为什么不用它做实时：EXIF 只在按过快门之后才有，是"最近一次拍摄时"的档位。
-     * 但它比任何推断都硬 —— 相机没给读接口，这是唯一一条能拿到真值的路。
-     * 只取文件头 256 KB（EXIF 的 APP1 段在最前面），不为了一字节档位去拉 6 MB 原片。
-     */
-    private suspend fun readModeFromLatestPhoto() {
-        val page = runCatching { client.browse(200) }.getOrNull() ?: return
-        // 列表是按拍摄先后升序给的，第一项是最旧的（实测第一条是 115-1600，最新那张在末尾）。
-        // 所以按标题里的「目录号-序号」取最大，而不是取 firstOrNull。
-        fun key(t: String): Int {
-            val dir = t.substringBefore('-').toIntOrNull() ?: 0
-            val num = t.substringAfter('-', "0").substringBefore('.').toIntOrNull() ?: 0
-            return dir * 100000 + num
-        }
-        val item = page.items
-            .filter { it.originalUrl?.endsWith(".JPG", true) == true }
-            .maxByOrNull { key(it.title) } ?: return
-        val head = runCatching { client.fetchHead(item.originalUrl!!) }.getOrNull() ?: return
-        val ep = runCatching {
-            ExifInterface(java.io.ByteArrayInputStream(head))
-                .getAttributeInt(ExifInterface.TAG_EXPOSURE_PROGRAM, -1)
-        }.getOrNull() ?: -1
-        val m = when (ep) {
-            1 -> "M"
-            2 -> "P"
-            3 -> "A"
-            4 -> "S"
-            else -> ""
-        }
-        if (m.isEmpty()) return
-        if (m != modeFromExif) {
-            modeFromExif = m
-            log("档位 EXIF（${item.title}）→ $m（ExposureProgram=$ep）")
-        }
-        showMode()
     }
 
     /**
@@ -1378,30 +1334,6 @@ class MainActivity : Activity() {
         gearRows.addView(row)
     }
 
-    /** 只读项：灰字 + 一句为什么，不装成能点 */
-    private fun addGearReadonly(title: String, value: String, why: String) {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            // 同 addGearRow：跟着面板宽度走，不写死
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).also { it.topMargin = dp(8) }
-        }
-        row.addView(TextView(this).apply {
-            text = title
-            setTextColor(getColor(R.color.text_secondary))
-            textSize = 12f
-            layoutParams = LinearLayout.LayoutParams(dp(58), ViewGroup.LayoutParams.WRAP_CONTENT)
-        })
-        row.addView(TextView(this).apply {
-            text = (value.ifEmpty { "—" }) + "　" + why
-            setTextColor(getColor(R.color.text_tertiary))
-            textSize = 12f
-        })
-        gearRows.addView(row)
-    }
-
     private fun isoLabel(v: String): String = when (v) {
         "auto" -> "AUTO"
         "i_iso" -> "iISO"
@@ -1529,18 +1461,10 @@ class MainActivity : Activity() {
         if (ok) {
             log("快门已发：capture ok（落盘去相册页核对）")
             update(Phase.READY, flash = "快门已发 · 本机已按 $shots 次", shots = shots, cam = cam)
-            // v1.15.1：**不再每拍必读 EXIF**。
-            // 读 EXIF 必须先用 DLNA Browse 列目录，而 G9 一收到 Browse 就自己切 play
-            //（机身显示"请稍后"），约 3 秒后才漂回 rec，这期间图传整段断掉 —— 实测日志：
-            //   快门已发 → 5s 后 cammode=play → 再 3s 回 rec → 图传超时 3 秒没有帧。
-            // 而档位已由 curmenu 实时直读（showMode 里优先级高于 EXIF），EXIF 只是兜底。
-            // 所以只在"curmenu 一次都没读到"时才走这条重路子，正常拍摄不再打断图传。
-            if (modeFromCurMenu.isEmpty() && modeFromExif.isEmpty()) {
-                delay(2000)
-                runCatching { readModeFromLatestPhoto() }
-            }
-            // 相机按下快门那一下会把推流掐断（本机侧收不到帧）。原来靠上面读 EXIF 之后那句
-            // startPreview(force) 顺带恢复，现在不读 EXIF 了，这里单独补一次重拉 ——
+            // v1.16.0：拍照后**不读卡、不列目录、不读 EXIF**。读 EXIF 必须先 DLNA Browse 列目录，
+            // 而 G9 一收到 Browse 就自己切 play（机身显示"请稍后"），约 3 秒才漂回 rec，
+            // 这期间图传整段断掉。档位已由 curmenu 实时直读，EXIF 这条兜底净亏，整条链路删除。
+            // 相机按下快门那一下会把推流掐断（本机侧收不到帧），这里补一次重拉 ——
             // 成本只有本地 UDP 重绑，不会再让相机切 play。不补的话看门狗要等 9 秒才自愈。
             startPreview(force = true)
         } else {
@@ -1709,18 +1633,6 @@ class MainActivity : Activity() {
 
     /** 把一段 XML 回包压成一行，日志里不换行 */
     private fun oneLine(s: String) = s.replace(Regex("\\s+"), " ").trim().take(70)
-
-    /** 长按 AF 键：把对焦模式还给相机（AFS），之后是普通自由 AF */
-    private fun unlockFocus() {
-        if (!canOperate()) return
-        focusJob?.cancel()
-        scope.launch {
-            val r = runCatching { client.setSetting("focusmode", "afs") }.getOrNull().orEmpty()
-            val ok = r.contains("<result>ok</result>")
-            log("解锁对焦 -> " + oneLine(r))
-            update(screen.phase, flash = if (ok) "对焦已解锁 · AFS" else "解锁失败", flashError = !ok)
-        }
-    }
 
     /**
      * 对焦框落在手指位置，缩一下就淡出。

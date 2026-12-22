@@ -2,6 +2,7 @@ package com.pighoush.g9remote
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.RectF
@@ -177,6 +178,12 @@ class MainActivity : Activity() {
     private var appliedLimited = false
     /** 实测高度超出可用带时的"反算系数"（只降不升，用户改缩放时清掉） */
     private var fitScaleOverride: Float? = null
+    /** v1.18.16：本机实际能用的最大 k（滑条上限）+ 上次量到的可用带与列高"固定余量"，用来反算它 */
+    private var usableMaxK = MAX_SCALE
+    private var lastBandTop = 0f
+    private var lastBandBottom = 0f
+    private var lastH = 0
+    private var lastColExtra = 0f
     /** 相机是否已就绪（Phase.READY）；参数键/锁槽/三颗键只在就绪后才许出现 */
     private var camReady = false
     /** 五件套一起淡入淡出的时长（ms）——一个常数，三棵子树共用，不许各自写数 */
@@ -231,9 +238,12 @@ class MainActivity : Activity() {
     private lateinit var settingsClose: View
     private lateinit var scaleSeek: SeekBar
     private lateinit var scaleValue: TextView
+    private lateinit var scaleMaxLabel: TextView
     private lateinit var scaleAuto: View
     private lateinit var diagEntry: View
     private lateinit var settingsVer: TextView
+    /** v1.18.17：设置面板底部那行开源地址（可点，跳到仓库） */
+    private lateinit var repoLink: TextView
     /** 拍摄参数面板（点 ⚙）。和 [diagPanel]（长按 ⚙）互斥显示 */
     private lateinit var gearPanel: View
     private lateinit var gearState: TextView
@@ -285,9 +295,17 @@ class MainActivity : Activity() {
         settingsClose = find(R.id.settingsClose)
         scaleSeek = find(R.id.scaleSeek)
         scaleValue = find(R.id.scaleValue)
+        scaleMaxLabel = find(R.id.scaleMaxLabel)
         scaleAuto = find(R.id.scaleAuto)
         diagEntry = find(R.id.diagEntry)
         settingsVer = find(R.id.settingsVer)
+        // v1.18.17：设置面板底部加一行「开源地址 + 作者」，地址可点，跳到 GitHub 仓库
+        repoLink = find(R.id.repoLink)
+        repoLink.setOnClickListener {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(REPO_URL)))
+            }.onFailure { log("打不开浏览器：${it.message}") }
+        }
         // v1.18.5：⚙ 与锁槽对齐到右侧操作列的同一条中轴、上下各 gap，两处关于列中心对称。
         // 用根布局的 layout 变化触发（操作列是 center_vertical，随屏幕高度变；4:3 与手机比例差别很大）。
         (lockTrack.parent as? View)?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -835,10 +853,24 @@ class MainActivity : Activity() {
         // 滑块在槽里的行程：槽高 − 上下内边距 − 滑块高
         lockTravel = (lockTrack.height - lockTrack.paddingTop - lockTrack.paddingBottom - lockHint.height)
             .coerceAtLeast(0).toFloat()
+        // v1.18.16：记下这次量到的可用带 + 列高相对"三键+两缝"的固定余量，反算"本机真能用的最大 k"。
+        lastBandTop = bandTop
+        lastBandBottom = bandBottom
+        lastH = h
+        val naturalCol = (btnPx * 3 + gapPx * 2).toFloat()
+        if (naturalCol > 0f && colH > 0f) lastColExtra = colH - naturalCol
+        val newMax = computeUsableMaxK()
+        if (kotlin.math.abs(newMax - usableMaxK) > 0.004f) {
+            usableMaxK = newMax
+            applyScaleRange()
+            // 量程一变，SeekBar 可能把 progress 自动夹到新上限，面板文案要跟着重算（不回调 align，避免死循环）
+            scaleSeek.post { syncScaleUi() }
+        }
+        applyScaleRange()
         // 缩放系数/尺寸/位置变一次就打一行，排查"某台机器按钮贴边/重叠/偏小"时直接看数
         val geo = "屏 ${w}x$h，缩放 ×" + String.format(Locale.US, "%.2f", k) +
             (if (scaleFromUser()) "（手动）" else "（自动）") +
-            "，按钮 ${btnPx}，参数键 ${morePx}，列顶 ${colTop.toInt()}，列高 ${colH.toInt()}，快门中心 ${(colTop + colH / 2f).toInt()}（屏中 ${h / 2}），槽 ${lockTrack.height}，图标 ${iconPx}，行程 ${lockTravel.toInt()}，槽底 ${(colTop + colH + gapPx + lockTrack.height).toInt()}，带 ${bandTop.toInt()}~${bandBottom.toInt()}，整组 ${total.toInt()}"
+            "，按钮 ${btnPx}，参数键 ${morePx}，列顶 ${colTop.toInt()}，列高 ${colH.toInt()}，上限 ×" + String.format(Locale.US, "%.2f", usableMaxK) + "（列余量 " + lastColExtra.roundToInt().toString() + "px" + "），快门中心 ${(colTop + colH / 2f).toInt()}（屏中 ${h / 2}），槽 ${lockTrack.height}，图标 ${iconPx}，行程 ${lockTravel.toInt()}，槽底 ${(colTop + colH + gapPx + lockTrack.height).toInt()}，带 ${bandTop.toInt()}~${bandBottom.toInt()}，整组 ${total.toInt()}"
         if (geo != lastGeoLog) {
             lastGeoLog = geo
             log("右侧列几何：$geo")
@@ -907,20 +939,65 @@ class MainActivity : Activity() {
         return (shortDp / 393f).coerceIn(MIN_SCALE, MAX_SCALE)
     }
 
-    /** 当前生效系数：用户设过就用用户的，否则自动 */
+    /** 当前生效系数：用户设过就用用户的，否则自动。上限 = 本机真能用的最大 k（v1.18.16） */
     private fun effectiveScale(): Float {
         val user = prefs.getFloat("ui_scale", 0f)
-        return if (user > 0f) user.coerceIn(MIN_SCALE, MAX_SCALE) else autoScale()
+        return if (user > 0f) user.coerceIn(MIN_SCALE, usableMaxK) else autoScale().coerceAtMost(usableMaxK)
+    }
+
+    /**
+     * **本机实际能用的最大 k（v1.18.16）**。
+     *
+     * 用户原话：「把缩放滑条的上限改为跟随当前设备实际能用的 k 值」。滑条原来一律 80%~140%，
+     * 手机短边只有 393dp，锚点（拍照键对准屏中）+ 可用带（顶栏下沿 ~ 屏底）两头顶着，实际只能到
+     * ×0.87 —— 拖到 140% 那一大截全是空转，用户以为没生效。
+     *
+     * 算法与 alignCornerButtons 的判据**同一套**：从 MAX_SCALE 往下每 1% 试，第一个同时满足
+     *   整组不超可用带 && 参数键不顶顶栏 && 锁槽不压屏底
+     * 的 k 就是上限。列高 = 三键+两缝 **+ 固定余量**（列自身 padding，不随 k 变；用比例推会偏乐观，
+     * 手机上会算出 ×0.91 而实际只能收敛到 ×0.87）。
+     */
+    private fun computeUsableMaxK(): Float {
+        if (lastBandBottom <= 0f || lastH <= 0) return MAX_SCALE   // 还没量过，先放开
+        val d = resources.displayMetrics.density
+        val band = lastBandBottom - lastBandTop
+        var kk = MAX_SCALE
+        while (kk > MIN_SCALE + 0.001f) {
+            fun p(base: Float): Int = (base * kk * d).roundToInt()
+            val gap = p(CORNER_GAP_DP.toFloat())
+            val more = p(38f)
+            val slot = p(SLOT_H_DP.toFloat())
+            val colH = (p(56f) * 3 + gap * 2 + lastColExtra).roundToInt()
+            val total = more + gap + colH + gap + slot
+            val want = lastH / 2f - colH / 2f - more - gap
+            if (total <= band + 0.5f &&
+                want >= lastBandTop - 0.5f &&
+                want + total <= lastBandBottom + 0.5f
+            ) return kk
+            kk -= 0.01f
+        }
+        return MIN_SCALE
+    }
+
+    /** 把滑条量程与"大 xx%"标签同步到本机上限（上限变了才动，避免拖动中被反复改） */
+    private fun applyScaleRange() {
+        val maxP = ((usableMaxK - SCALE_MIN_UI) / SCALE_STEP).roundToInt()
+            .coerceIn(0, SCALE_PROGRESS_MAX)
+        if (scaleSeek.max != maxP) scaleSeek.max = maxP
+        val pct = (usableMaxK * 100f).roundToInt()
+        val label = if (pct >= 140) "大 140%" else "大 $pct%（本机上限）"
+        if (scaleMaxLabel.text != label) scaleMaxLabel.text = label
     }
 
     private fun progressToScale(p: Int): Float =
-        (SCALE_MIN_UI + p * SCALE_STEP).coerceIn(MIN_SCALE, MAX_SCALE)
+        (SCALE_MIN_UI + p * SCALE_STEP).coerceIn(MIN_SCALE, usableMaxK)
 
     private fun scaleToProgress(k: Float): Int =
-        ((k - SCALE_MIN_UI) / SCALE_STEP).roundToInt().coerceIn(0, SCALE_PROGRESS_MAX)
+        ((k - SCALE_MIN_UI) / SCALE_STEP).roundToInt().coerceIn(0, scaleSeek.max)
 
     /** 把滑条与数值文案同步到当前生效值（自动档也把滑块摆到"自动算出来的那一段"） */
     private fun syncScaleUi() {
+        applyScaleRange()
         val want = effectiveScale()
         // 屏高不够时 alignCornerButtons 会把 k 压下去，面板必须显示**实际**用的那个系数，
         // 否则用户看到 ×1.00 而按钮其实是 ×0.86（v1.18.12 实测踩到）。
@@ -956,7 +1033,10 @@ class MainActivity : Activity() {
         lastSlotShown = showSlot
 
         fun apply(v: View, show: Boolean, current: Boolean) {
-            v.translationY = 0f          // 位置永远归零：显隐只走 alpha，不跟 slide 抢
+            // ⚠ v1.18.15：这里**不许**再把 translationY 归零。三个控件的位移是 alignCornerButtons 用
+            // translation 摆的（参数键在列上方、槽在列下方），归零等于把人放回 XML 的原始位置——
+            // 用户实测正是这个现象：「锁屏的时候，锁屏控件会飘到底部又复原」（槽 XML 是 end|bottom）。
+            // 显隐只走 alpha，位置一律归 alignCornerButtons 管。
             if (show) {
                 v.visibility = View.VISIBLE
                 v.animate().alpha(1f).setDuration(dur).start()
@@ -2880,6 +2960,9 @@ class MainActivity : Activity() {
 
         /** 锁槽底边离屏幕底至少留这么多，别贴着手势条/边缘 */
         private const val LOCK_BOTTOM_DP = 10
+
+        /** 设置面板里那行开源地址（v1.18.17） */
+        private const val REPO_URL = "https://github.com/PigHoush/g9-remote"
     }
 }
 

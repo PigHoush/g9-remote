@@ -626,6 +626,7 @@
                 android:layout_weight="1" />
 
             <TextView
+                android:id="@+id/scaleMaxLabel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="大 140%"
@@ -692,6 +693,29 @@
                 android:textColor="@color/text_tertiary"
                 android:textSize="10sp" />
         </LinearLayout>
+
+        <!-- 开源信息（v1.18.17 起）：完整 URL 可点跳仓库；作者贴其下方一行（v1.18.19） -->
+        <TextView
+            android:id="@+id/repoLink"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:autoLink="none"
+            android:singleLine="true"
+            android:text="https://github.com/PigHoush/g9-remote"
+            android:textColor="@color/accent"
+            android:textSize="10sp" />
+
+        <!-- 作者紧跟地址下面一行、左对齐（v1.18.19：右对齐会飘到面板右边，像和地址无关） -->
+        <TextView
+            android:id="@+id/authorText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:gravity="start"
+            android:text="作者 PigHoush（Lemonkalily）"
+            android:textColor="@color/text_tertiary"
+            android:textSize="10sp" />
     </LinearLayout>
 
     <!-- 拍摄参数：点 ⚙ 展开。宽度 680dp（1870px）：右侧竖排按钮从 x=2147px 起，

@@ -1,3 +1,37 @@
+## v1.18.19（2026-12-23）—— 作者行紧贴地址下方、左对齐
+
+- **动因**：v1.18.18 里作者那行用了 `gravity=end`，在 4:3 面板上直接飘到面板右缘、和左边那串地址隔了小半个面板，看着像两条无关的信息。用户要求「把作者这一行直接放在网站下面」。
+- **改法**：`authorText` 的 `gravity` 从 `end` 改回 `start`，`layout_marginTop` 从 3dp 收到 2dp，让「https://github.com/PigHoush/g9-remote」和「作者 PigHoush（Lemonkalily）」成为紧挨着的两行左对齐文本块。
+- **CrystalSky 实测（v1.18.19）**：面板内地址一行、作者紧贴下一行、同起于左缘，`v1.18.19`。截图 s18。
+- **小米 Mi 10 Pro 复验（v1.18.19，2340×1080）**：设置面板里 `https://github.com/PigHoush/g9-remote` 完整不截断、下一行紧贴 `作者 PigHoush（Lemonkalily）`；滑条右上 `×0.87 · 自动 · 屏高限制`，右下 `大 89%（本机上限）`，版本行 `v1.18.19`。几何日志：`缩放 ×0.87（自动），按钮 134，参数键 91，列顶 300，列高 480，上限 ×0.89（列余量 10px），快门中心 540（屏中 540），槽 230，图标 88，行程 104，槽底 1044，带 131~1053，整组 869`——与 v1.18.14 一致，缩放/锚点/上限三项在手机上均未回归。
+- 版本 `versionCode 69 / versionName 1.18.19`。
+
+## v1.18.18（2026-12-23）—— 设置面板开源信息：完整网页地址 + 作者「PigHoush（Lemonkalily）」
+
+- **动因**：v1.18.17 先把地址和作者塞进了设置面板，但地址写的是 `github.com/PigHoush/g9-remote`（没 scheme），作者只写 `作者 PigHoush`。用户要求：地址给**完整网页格式**；作者按 GitHub 主页显示的姓名口径，**括号里的英文名也带上**。
+- **改法**：
+  1. `repoLink` 文案改成 `https://github.com/PigHoush/g9-remote`（完整 URL，`autoLink="none"` 防止系统再拆成两个链接、点击统一走 `Intent.ACTION_VIEW` + `REPO_URL`）。
+  2. `authorText` 文案改成 `作者 PigHoush（Lemonkalily）`（口径 = GitHub 主页 name 字段 `PigHoush (Lemonkalily)`）。
+  3. **排版从"一行左右并排"改成"两行右对齐"**：完整 URL 37 个字符在 4:3 面板里一行放得下，但手机上（415dp 宽、面板约 330dp）和 URL 一起挤会把地址截断；改成地址独占一行（`singleLine`）、作者另起一行 `gravity=end`，任何比例下都不裁字。
+- **CrystalSky 实测（v1.18.18，相机已连）**：面板内 `https://github.com/PigHoush/g9-remote` 完整显示、accent 色；下一行右对齐 `作者 PigHoush（Lemonkalily）`；版本行 `v1.18.18`。截图 s17。
+- **踩坑记录**：CrystalSky 屏进入自身待机后，`mWakefulness` 能在 `keyevent 224/26` 下变 Awake、`Display Power: state=ON`，但 `screencap` 连续多次返回**同一帧**（md5 全等、45,376 B）、`input tap` 也全无效果（uiautomator dump 看不到面板控件）——真机屏体没亮就没触摸。解法：`am force-stop` + `am start` 强制重新合成一次，帧缓冲立刻恢复（App 重连相机后画面正常出帧），随后点齿轮即出面板。
+- 版本 `versionCode 68 / versionName 1.18.18`。小米 Mi 10 Pro 本版**未验**（未插线）。v1.18.17 的界面当时因屏休眠**从未截到图**，其改动一并在本版验证。
+
+## v1.18.16（2026-12-23）—— 缩放滑条上限跟随"本机真能用的 k"
+
+- **动因**：滑条一直是死量程 80%~140%。手机上受"拍照键对准屏中 + 可用带夹紧"两头顶着，实际只能到 ×0.87，拖到 140% 那一大截全是空转，看着像没生效。
+- **改法**：新增 `computeUsableMaxK()` —— 与 `alignCornerButtons` **同一套判据**，从 ×1.40 往下每 1% 试，第一个"整组不超可用带 && 参数键不顶顶栏 && 锁槽不压屏底"的 k 就是本机上限；滑条 `max` 改成对应档位，右下角标签从写死的"大 140%"变成"大 87%（本机上限）"（到 140% 时不带后缀）。
+- **列高建模**：列高 = 三键+两缝 **+ 固定余量**（列自身 padding，不随 k 变）。一开始按比例推，手机上算成 ×0.91 而实际只能收敛到 ×0.87（比例把余量放大了），改固定余量后两者对齐（小米实测余量 +6px，CrystalSky −22px）。
+- `effectiveScale()` 与 `progressToScale()` 都夹到本机上限；换设备/转屏后量程自动重算，`SeekBar` progress 被夹时同步刷新面板文案。
+- **CrystalSky 实测**：`上限 ×1.40（列余量 -22px）`，滑条顶格、标签"大 140%"，与改前一致（4:3 屏本来就该到顶）。面板显示 `×1.40 · 自动`、`v1.18.16`。
+- 版本 `versionCode 66 / versionName 1.18.16`。小米 Mi 10 Pro 本版**未验**（未插线）。
+## v1.18.15（2026-12-23）—— 锁屏时锁槽不再"飘到屏底又弹回"
+
+- **现象**：下拉锁定的一瞬间，右下角锁槽先跳到屏幕最底部（= XML 里 `layout_gravity="end|bottom"` 的原位），过一下又回到操作列下方。
+- **根因**：`syncRightChrome()` 里那句 `v.translationY = 0f`。它是 v1.18.11 时代留下的"显隐只走 alpha、不跟 slide 抢"的写法，但 v1.18.13 起参数键与锁槽的位置**就是靠 translation 摆的**（`alignCornerButtons` 算出 `moreBaseTy` / `lockBaseTy`）。锁定会触发 `syncRightChrome` → 一句归零把槽打回 XML 原位 → 下一轮 `alignCornerButtons` 再摆回来，于是"飘到底又复原"。
+- **改法**：删掉归零。显隐只走 alpha；位置一律归 `alignCornerButtons` 管，`syncRightChrome` 不碰 translation。
+- **CrystalSky 实测**：连接态 `×1.40 / 按钮 157 / 快门中心 768 = 屏中`；下滑 `锁屏：滑块到底 → 锁定`，锁定态只剩锁槽、稳稳停在操作列下方（槽顶 1070、槽底 1339），不再闪到屏底；再下滑 `锁屏：已解锁`，五件套原位回来。
+- 版本 `versionCode 65 / versionName 1.18.15`。小米 Mi 10 Pro 本版**未验**（测试时已拔线）。
 ## v1.18.14（2026-12-23）—— 以拍照键为缩放中心：放大后快门仍钉在屏中线上
 
 - **动因**：v1.18.13 为对准屏中把按钮压到 43dp（`×0.78`），手机上按键偏小、滑条大半空转，用户要求"以拍照键为中心放大缩小"。

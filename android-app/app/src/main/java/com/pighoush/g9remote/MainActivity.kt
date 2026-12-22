@@ -128,6 +128,9 @@ class MainActivity : Activity() {
     /** 锁图标按下的时刻与"长按判断"协程 */
     private var lockHoldAt = 0L
     private var lockHoldJob: Job? = null
+    /** 上一次解锁的时刻。锁/解锁现在共用同一颗键，理论上不会再"重派发"，
+     *  但保留这个时间戳可以挡住极少见的连点时序（解锁瞬间又锁上）。 */
+    private var unlockedAt = 0L
     /** 上一帧图传的像素尺寸：相机切模式会换一套尺寸，变了就要重贴红框与 REC */
     private var frameW = 0
     private var frameH = 0
@@ -141,7 +144,6 @@ class MainActivity : Activity() {
     private lateinit var recTime: TextView
     private lateinit var stage: View
     private lateinit var focusReticle: View
-    private lateinit var lockBtn: View
     private lateinit var lockHint: View
 
     /** 上一次发 touch 对焦的时间（uptimeMillis）。G9 合完一次 AF 前会拒收新命令，用它做冷却 */
@@ -228,7 +230,6 @@ class MainActivity : Activity() {
         recTag = find(R.id.recTag)
         recTime = find(R.id.recTime)
         stage = find(R.id.stage)
-        lockBtn = find(R.id.lockBtn)
         lockHint = find(R.id.lockHint)
         topBar = find(R.id.topBar)
         linkDot = find(R.id.linkDot)
@@ -326,13 +327,9 @@ class MainActivity : Activity() {
         galleryBtn.setOnClickListener { openGallery() }
         noticeOk.setOnClickListener { noticeBar.visibility = View.GONE }
 
-        // 锁屏（v1.17.0）：点顶栏这颗锁 = 收起全部界面、只留画面，当单监视器用。
-        // 解锁只认左下角那颗锁图标上的长按（LOCK_HOLD_MS）—— 短按只抖一下给提示，
-        // 因为"单监视器"多半摆在三脚架/桌上，擦拭和搬动时手心最容易蹭到它。
-        lockBtn.setOnClickListener {
-            log("锁屏：点击锁定键")
-            setLocked(true)
-        }
+        // 锁屏（v1.17.0）：**只有一颗常驻的锁键**（左侧垂直居中，与右侧操作列左右对称）。
+        // 未锁 → 点一下锁上；已锁 → 必须长按 LOCK_HOLD_MS 才解锁。两种状态同一个位置，
+        // 用户不用记两个地方；放在左边也离顶栏那颗 ⚙ 足够远，不会误碰。
         lockHint.setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -350,8 +347,18 @@ class MainActivity : Activity() {
                     lockHoldJob = null
                     v.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
                     val held = SystemClock.uptimeMillis() - lockHoldAt
-                    if (screenLocked && held < LOCK_HOLD_MS) {
-                        // 短按：横向抖一下 + 轻振，告诉"要按住不放"
+                    if (!screenLocked) {
+                        // 没锁：点（或按住）一下就锁上。
+                        // 但长按解锁的那次松手必须排除：800ms 时已经解锁了，UP 再走到这里会立刻又锁上
+                        // （真机实测过：长按 1.2s 后日志是 已解锁 → 点击锁定键，屏幕停回锁定态）。
+                        if (SystemClock.uptimeMillis() - unlockedAt < 600L) {
+                            log("锁屏：刚解锁，忽略这次锁定")
+                            return@setOnTouchListener true
+                        }
+                        log("锁屏：点击锁定键")
+                        setLocked(true)
+                    } else if (held < LOCK_HOLD_MS) {
+                        // 已锁：短按只抖一下 + 轻振，告诉"要按住不放"，不解锁
                         val d = dp(5).toFloat()
                         v.animate().translationX(d).setDuration(55).withEndAction {
                             v.animate().translationX(0f).setDuration(55).start()
@@ -502,7 +509,7 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (screenLocked) {
-            showFlash("已锁定：长按左下角锁图标解锁", false)
+            showFlash("已锁定：长按左侧的锁解锁", false)
             return
         }
         if (panelsOpen()) {
@@ -514,8 +521,8 @@ class MainActivity : Activity() {
 
     /**
      * 锁屏开关（v1.17.0）。
-     * 锁上 = 收起顶栏与右侧操作列、关掉所有面板、画面上的点击全部不理，
-     * 只在左下角留一颗锁图标：短按抖一下，长按 [LOCK_HOLD_MS] 才解锁。
+     * 锁上 = 收起顶栏与右侧操作列、关掉所有面板、画面上的点击全部不理；
+     * 左侧那颗常驻的锁图标留在原地（锁定时更亮），短按抖一下，长按 [LOCK_HOLD_MS] 才解锁。
      * 相机侧照常图传/录像，锁定只是本地 UI 层的事，不发任何 cam.cgi。
      */
     private fun setLocked(on: Boolean) {
@@ -523,22 +530,19 @@ class MainActivity : Activity() {
         screenLocked = on
         lockHoldJob?.cancel()
         lockHoldJob = null
+        // 这颗键常驻，永远可点：锁定时实一点（1.0），平时半透明（0.75）不抢画面
+        lockHint.animate().alpha(if (on) 1f else 0.75f).setDuration(180).start()
+        lockHint.scaleX = 1f
+        lockHint.scaleY = 1f
+        lockHint.translationX = 0f
         if (on) {
             closePanels()
             hideFocusReticle()
             if (chromeOn) toggleChrome()   // 顶栏 + 右侧列一起收走
-            lockHint.visibility = View.VISIBLE
-            lockHint.alpha = 0f
-            lockHint.scaleX = 1f
-            lockHint.scaleY = 1f
-            lockHint.translationX = 0f
-            lockHint.animate().alpha(1f).setDuration(200).start()
             runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(16, 90)) }
-            log("锁屏：已锁定（长按左下角 ${LOCK_HOLD_MS}ms 解锁）")
+            log("锁屏：已锁定（长按左侧锁图标 ${LOCK_HOLD_MS}ms 解锁）")
         } else {
-            lockHint.animate().alpha(0f).setDuration(160).withEndAction {
-                if (!screenLocked) lockHint.visibility = View.GONE
-            }.start()
+            unlockedAt = SystemClock.uptimeMillis()
             if (!chromeOn) toggleChrome()
             runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(16, 90)) }
             log("锁屏：已解锁")

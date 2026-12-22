@@ -310,17 +310,6 @@
             android:textSize="11sp"
             android:visibility="gone" />
 
-        <!-- 锁屏（v1.17.0）：点一下 = 全界面隐藏、只当监视器；锁定后长按右下角锁图标解锁 -->
-        <ImageView
-            android:id="@+id/lockBtn"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:layout_marginEnd="10dp"
-            android:background="@drawable/bg_circle"
-            android:contentDescription="锁定屏幕"
-            android:padding="10dp"
-            android:src="@drawable/ic_lock" />
-
         <ImageView
             android:id="@+id/moreBtn"
             android:layout_width="38dp"
@@ -615,19 +604,20 @@
         android:textColor="@color/text_primary"
         android:textSize="12sp"
         android:visibility="gone" />
-    <!-- 锁定态的唯一触摸目标（v1.17.0）：短按只抖一下提示，长按 0.8s 解锁。
-         放在左下角，避开右侧操作列与系统返回手势区。 -->
+    <!-- 锁屏键（v1.17.0）：**常驻一颗，位置永远不动**。
+         放在左侧垂直居中，与右侧那颗竖排的录制/拍照/相册（actionColumn）左右对称——
+         锁上之后顶栏与右侧列全收走，这颗仍留在原地，只是从"点一下锁"变成"长按解锁"，
+         用户不用记两个位置，也不会误碰右边那颗 ⚙。 -->
     <ImageView
         android:id="@+id/lockHint"
-        android:layout_width="52dp"
-        android:layout_height="52dp"
-        android:layout_gravity="bottom|start"
-        android:layout_marginStart="18dp"
-        android:layout_marginBottom="18dp"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="start|center_vertical"
+        android:layout_marginStart="14dp"
+        android:alpha="0.75"
         android:background="@drawable/bg_lock_hint"
-        android:contentDescription="长按解锁"
-        android:padding="14dp"
-        android:src="@drawable/ic_lock"
-        android:visibility="gone" />
+        android:contentDescription="锁定屏幕（长按解锁）"
+        android:padding="13dp"
+        android:src="@drawable/ic_lock" />
 
 </FrameLayout>

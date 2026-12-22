@@ -569,15 +569,19 @@ class G9Client(
 
     /**
      * 列当前文件夹。**只能在 play 模式用**：rec 模式下 ObjectID=0 会报 `701 No such object`。
+     *
+     * `startIndex` 是必须的：相机 DLNA 按文件名**升序**返回（115-1600 → 115-1611 …），
+     * 只取 `StartingIndex=0` 拿到的永远是**最老的 50 个**，新拍的照片/视频全在页外，
+     * 表现为"拍了新的，相册里没有"。要最新的就得从 `total - 50` 开始取。
      */
-    suspend fun browse(count: Int = 50): BrowsePage = withContext(Dispatchers.IO) {
+    suspend fun browse(count: Int = 50, startIndex: Int = 0): BrowsePage = withContext(Dispatchers.IO) {
         mutex.withLock {
             val body = """
                 <?xml version="1.0" encoding="utf-8"?>
                 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
                 <s:Body><u:Browse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1">
                 <ObjectID>0</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter>
-                <StartingIndex>0</StartingIndex><RequestedCount>$count</RequestedCount><SortCriteria></SortCriteria>
+                <StartingIndex>$startIndex</StartingIndex><RequestedCount>$count</RequestedCount><SortCriteria></SortCriteria>
                 </u:Browse></s:Body></s:Envelope>
             """.trimIndent()
 

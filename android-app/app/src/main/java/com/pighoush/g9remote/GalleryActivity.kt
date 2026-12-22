@@ -299,13 +299,22 @@ class GalleryActivity : Activity() {
             // RAW 要先让相机愿意发，否则 RAW 项在目录里没有原图 URL
             runCatching { client.enableRawSend(true) }
 
-            val page = runCatching { client.browse(50) }.getOrNull()
+            val page = runCatching {
+                // 相机 DLNA 是**升序**返回（115-1600 → 115-1611 …），只取第 0 页永远是最老的 50 个，
+                // 新拍的落在页外 —— 这就是"拍完进相册看不到新文件"的真因。
+                // 先问总数，从最后一页开始取，再把这一页倒过来（新 → 旧）。
+                var total0 = info?.first ?: -1
+                // contentInfo 会回 err_busy（相机被图传/轮询占着），这时退回用 browse 自带的 TotalMatches 探总数
+                if (total0 <= 0) total0 = runCatching { client.browse(1, 0).total }.getOrDefault(-1)
+                val start = if (total0 > 50) total0 - 50 else 0
+                client.browse(50, start)
+            }.getOrNull()
             if (page == null) {
                 status.text = "读不到目录（相机可能没在 play 模式）"
                 title.text = "卡上文件"
                 return@launch
             }
-            items = page.items
+            items = page.items.reversed()
             val total = if (page.total >= 0) page.total else (info?.first ?: -1)
             title.text = if (total >= 0) "共 $total 个" else "卡上文件"
 

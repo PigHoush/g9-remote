@@ -137,6 +137,16 @@ class MainActivity : Activity() {
     /** 当前这一轮"点哪锁哪"的协程。连点时取消上一轮，避免两次锁焦互相踩 */
     private var focusJob: Job? = null
 
+    /** AF 键半按：按下时长，松开时按它补齐"合焦所需时间"再切 MF 冻住 */
+    private var afDownAt = 0L
+
+    /** AF 键按下的流程（MF → touch on → AFS）。故意不在松手时取消它：
+     *  快速点一下也要让它把 on 和 AFS 发出去，否则等于没按 */
+    private var afDownJob: Job? = null
+
+    /** AF 键松开的流程（touch off → 等够合焦时间 → MF 冻住） */
+    private var afUpJob: Job? = null
+
     /** 点画面对焦用命中的协议写法（touch / touchaf），一次装机定案后固化 */
     private val prefs by lazy { getSharedPreferences("g9remote", MODE_PRIVATE) }
     private lateinit var topBar: View
@@ -295,11 +305,25 @@ class MainActivity : Activity() {
             if (!v.isEnabled) return@setOnClickListener
             if (recording || screen.cam?.recActive == true) stopRecording() else startRecording()
         }
-        afBtn.setOnClickListener { oneShotFocus() }
-        afBtn.setOnLongClickListener {
-            unlockFocus()
-            true
+        // AF 键 = 真·半按快门（v1.15.0，口径来自开源安卓遥控 App PKRemote）：
+        // 按住 = 合焦中（MF 停自由 AF → touch on 移框到中心 → 切 AFS 让它合），
+        // 松手 = 冻住 + touch off 释放。原来这里是 onClick（中心锁焦）+ 长按解锁，手感不是"半按"。
+        afBtn.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(70).start()
+                    halfPressDown()
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(70).start()
+                    halfPressUp()
+                    true
+                }
+                else -> false
+            }
         }
+        // 长按不再需要：半按按下时若相机还停在 MF（上次点哪锁哪留下的），会自动先恢复 AFS 再合焦
         galleryBtn.setOnClickListener { openGallery() }
         noticeOk.setOnClickListener { noticeBar.visibility = View.GONE }
 
@@ -1521,16 +1545,55 @@ class MainActivity : Activity() {
     }
 
     /**
-     * AF 键 = 对画面中心合焦并锁住（v1.13.3）。
-     * 原来发 `camcmd&value=oneshot_af`，G9 对它恒定 err_reject，这个键一直是个空键。
+     * AF 键 · 按下 = 半按快门（v1.15.0）。
+     *
+     * 口径来源：开源安卓遥控 App **MRSa/PKRemote** 的 `PanasonicAutoFocusControl`，
+     * 它的 `halfPressShutter(isPressed)` 就是成对发
+     * `camctrl&type=touch&value=500/500&value2=on|off` —— 按下 on、松开 off。
+     * G9 实测两种都回 ok（之前我们只发过 on，从没发过 off）。
+     *
+     * 顺序仍然是 v1.13.3 证明过的那套：先 MF 停掉自由 AF（AFS 自由 AF 期间 touch 一律 err_reject），
+     * 再 touch 移框到中心，最后切 AFS 让它按框合焦。差别只在**不再立刻切回 MF**：
+     * 按住期间留在 AFS，相机持续合焦 —— 这就是"半按"的手感；松手才冻住。
      */
-    private fun oneShotFocus() {
+    private fun halfPressDown() {
         if (!canOperate()) return
-        lastFocusAt = SystemClock.uptimeMillis()
-        val bmp = (preview.drawable as? BitmapDrawable)?.bitmap
-        val rect = if (bmp != null) stageRect(bmp.width, bmp.height) else null
-        if (rect != null) showFocusReticle(rect.centerX(), rect.centerY())
-        focusAndLock(500, 500)
+        afDownAt = SystemClock.uptimeMillis()
+        lastFocusAt = afDownAt
+        focusJob?.cancel()
+        afDownJob?.cancel()
+        afUpJob?.cancel()
+        afDownJob = scope.launch {
+            runCatching { client.setSetting("focusmode", "mf") }
+            delay(FOCUS_ARM_MS)
+            val r = runCatching { client.touchHold(500, 500, true) }.getOrDefault("")
+            log("半按 down -> touch on " + oneLine(r))
+            // 让相机按中心框合焦；按住期间保持在 AFS 就是"半按"的观感
+            runCatching { client.setSetting("focusmode", "afs") }
+            update(screen.phase, flash = "半按 · 合焦中")
+        }
+    }
+
+    /** AF 键 · 松开 = 半按抬起：释放触摸 AF，并按"合焦所需时间"补齐后再切 MF 冻住 */
+    private fun halfPressUp() {
+        if (!canOperate()) return
+        val held = SystemClock.uptimeMillis() - afDownAt
+        afUpJob?.cancel()
+        afUpJob = scope.launch {
+            val off = runCatching { client.touchHold(500, 500, false) }.getOrDefault("")
+            log("半按 up -> touch off " + oneLine(off) + "（按住 ${held}ms）")
+            // 快速点一下时按下流程可能还没把 AFS 切上，这里等够 ARM+SETTLE 再冻，保证真的合过焦
+            val need = (FOCUS_ARM_MS + FOCUS_SETTLE_MS) - held
+            if (need > 0) delay(need)
+            val lr = runCatching { client.setSetting("focusmode", "mf") }.getOrNull().orEmpty()
+            if (lr.contains("<result>ok</result>")) {
+                log("半按松开：焦点已锁")
+                update(screen.phase, flash = "焦点已锁")
+            } else {
+                log("半按松开切 MF 失败：" + oneLine(lr))
+                update(screen.phase, flash = "锁焦失败", flashError = true)
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 点画面对焦（v1.13.0）
@@ -1630,7 +1693,7 @@ class MainActivity : Activity() {
                 update(screen.phase, flash = "焦点已锁")
             } else {
                 log("锁焦失败： " + oneLine(lr))
-                update(screen.phase, flash = "锁焦失败 · 长按 AF 解锁", flashError = true)
+                update(screen.phase, flash = "锁焦失败 · 按一下 AF 键恢复", flashError = true)
             }
         }
     }

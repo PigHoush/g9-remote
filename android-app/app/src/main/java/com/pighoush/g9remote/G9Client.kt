@@ -750,6 +750,17 @@ class G9Client(
     suspend fun oneShotAf(): String = get("camcmd&value=oneshot_af")
 
     /**
+     * 触摸对焦的**按住/松开**两态。`value2` 不是固定值，而是一对：
+     *  - `on`  = 把对焦框放到该点并开始 AF（按住不放 = 半按快门）
+     *  - `off` = 抬起/释放这次触摸 AF
+     * 依据：开源安卓遥控 App MRSa/PKRemote 的 `halfPressShutter(isPressed)`
+     * 就是 `camctrl&type=touch&value=500/500&value2=on|off` 成对下发。
+     * G9 实测：on / off 都回 ok（此前本项目只发过 on，从来没发过 off）。
+     */
+    suspend fun touchHold(x: Int, y: Int, held: Boolean): String =
+        get("camctrl&type=touch&value=$x/$y&value2=" + if (held) "on" else "off")
+
+    /**
      * 触摸对焦/触摸快门。坐标按 0–1000 归一（协议口径），不是像素。
      * `camctrl&type=touch` 是设对焦框，`type=touchcapt` 是"对焦到该点并拍照"，
      * 两种写法在不同机型上表现不同，G9 上待实测。

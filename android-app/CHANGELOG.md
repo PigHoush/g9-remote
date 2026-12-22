@@ -1,3 +1,25 @@
+## v1.15.0（2026-12-22）—— AF 键改成真·半按快门
+
+- **AF 键语义重做**：原来是"点一下 = 中心锁焦"（走一遍 MF 三明治），手感不像半按。
+  现在**按下 = 半按（相机开始合焦）**、**松手 = 抬起（焦点冻住）**，按钮按下去还会缩一下。
+- **关键发现（来自开源实现，不是自己试出来的）**：`camctrl&type=touch` 的 `value2`
+  不是一个恒定的 `on`，而是一对开关：
+  - `value2=on` → 把对焦框放到该点并开始 AF（按住不放 = 半按）
+  - `value2=off` → 抬起 / 释放这次触摸 AF
+  依据：安卓开源遥控 App **MRSa/PKRemote** 的 `PanasonicAutoFocusControl.halfPressShutter(isPressed)`
+  就是 `camctrl&type=touch&value=500/500&value2=on|off` 成对下发；它的 `unlockAutoFocus()`
+  也是发 `value2=off`。另一个同类项目 **Rambalac/GMaster**（Lumix 遥控，C#）对焦侧只有
+  `oneshot_af` / `touch` / `touchaf` / `touchafrelease`，**没有 halfpress 之类命令**
+  —— 结论：**协议层根本没有"半按"这条命令，半按就是用 touch 的 on/off 模拟的**。
+- 本项目此前只发过 `value2=on`，从来没发过 `off`。G9 实测：`on` 和 `off` 都回 `ok`。
+- 按下流程沿用 v1.13.3 验证过的顺序（MF 停掉自由 AF → `touch on` 移框到中心 → 切 AFS 合焦），
+  差别只在**按住期间不再切回 MF**，留在 AFS 持续合焦（这就是半按的观感），松手才冻住。
+- **快速点一下也能合焦**：松手时会按"按住时长"补齐 `ARM + SETTLE` 再切 MF，
+  避免手指刚点就切 MF、合焦被掐在半路。
+- 长按 AF 解锁的入口取消 —— 半按按下时本来就会把上次留下的 MF 恢复成 AFS，不再需要单独的解锁动作。
+- 真机日志（按住 1306ms）：`半按 down -> touch on ok` → `半按 up -> touch off ok` → `半按松开：焦点已锁`；
+  快速点击 199ms 与点画面锁焦同样零 err。
+
 ## v1.14.0（2026-12-22）—— 相册终于能看见刚拍的东西
 
 - **现象**：拍完进相册，看不到新文件，以为"相册不会自动更新"。

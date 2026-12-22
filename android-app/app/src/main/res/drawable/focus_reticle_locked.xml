@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  v1.16.1：锁焦成功的确认框。
+  G9 的 cam.cgi 没有半按，相机也不回报是否真的合上焦；这里只用绿色描边表示
+  "MF 已经把焦点冻住了，现在按快门拍的就是这一版"，不冒充机身那种"AF 已确认"。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <stroke
+        android:width="2dp"
+        android:color="#FF3DDC84" />
+    <solid android:color="#1A3DDC84" />
+    <corners android:radius="3dp" />
+</shape>

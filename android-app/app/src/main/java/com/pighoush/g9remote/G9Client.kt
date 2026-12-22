@@ -702,15 +702,11 @@ class G9Client(
     // ---------------------------------------------------------------- 对焦（相机有才调）
 
     /**
-     * 触摸对焦的**按住/松开**两态。`value2` 不是固定值，而是一对：
-     *  - `on`  = 把对焦框放到该点并开始 AF（按住不放 = 半按快门）
-     *  - `off` = 抬起/释放这次触摸 AF
-     * 依据：开源安卓遥控 App MRSa/PKRemote 的 `halfPressShutter(isPressed)`
-     * 就是 `camctrl&type=touch&value=500/500&value2=on|off` 成对下发。
-     * G9 实测：on / off 都回 ok（此前本项目只发过 on，从来没发过 off）。
+     * v1.16.1：`touchHold(x, y, held)`（`value2=on|off` 成对下发）随 AF 键一起删除。
+     * 它唯一的调用者是 MainActivity 的 halfPressDown/Up，那条路已被「点画面对焦」取代。
+     * 结论保留：G9 上 `camctrl&type=touch&value=x/y&value2=on|off` 两种都回 ok，
+     * 但 off 对 G9 没有"松手解锁"的额外意义（MF 才是唯一能冻住焦点的开关）。
      */
-    suspend fun touchHold(x: Int, y: Int, held: Boolean): String =
-        get("camctrl&type=touch&value=$x/$y&value2=" + if (held) "on" else "off")
 
     /**
      * 点画面对焦。坐标 0–1000 归一，x 水平、y 垂直。

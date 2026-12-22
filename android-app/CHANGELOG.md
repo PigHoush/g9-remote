@@ -1,3 +1,30 @@
+## v1.16.1（2026-12-22）—— 删掉 AF 键，对焦改成"绿框确认"，并修锁焦中途被打断
+
+- **删掉 AF 键（连同整条底栏）**：用户实拍后判定「点画面对焦」与「AF 键半按松手锁住」观感一致。
+  底栏里只有这一个键，删键就剩条空的渐变条，索性整块移除：布局 `dock` 整块、
+  `afBtn` 字段与 `find()`、`setOnTouchListener`（含按下缩 0.9 动效）、`halfPressDown()` / `halfPressUp()`、
+  `afDownAt` / `afDownJob` / `afUpJob`、`slide(dock, …)`、`afBtn.alpha`、
+  `G9Client.touchHold()`（唯一调用者是半按那两个函数）、孤儿 drawable `scrim_bottom.xml`。
+  锁焦失败文案从「按一下 AF 键恢复」改成「点一下画面重试」。
+- **锁焦成功改成绿框 + 轻震**：新增 `focus_reticle_locked.xml`（2dp `#3DDC84` 描边 + 8% 绿底）。
+  `markFocusLocked()` 换绿底、缩 1.12→1、`VibrationEffect.createOneShot(18ms, 90)`、停 400ms 后淡出。
+  **不再弹「焦点已锁」文字**：那句气泡正压在框心挡住主体，绿框本身就是"可以按了"的确认。
+  对焦被拒 / 锁焦失败仍走红色 flash。
+- **对焦框不再 700ms 自己消失**：以前整条锁焦要 ~1.2s，框早在 700ms 就淡完了，等于永远看不到"锁住"的瞬间。
+  现在框留到 `markFocusLocked()` 或 `hideFocusReticle()` 收尾，并留 4s 超时兜底（网络卡住不会一直挂在画面上）。
+- **修一个真 bug：锁焦中途再点会把焦点丢在 AFS**。冷却窗只有 500ms，而整轮要 ~1.2s；
+  700ms 时再点 → `focusJob.cancel()` 正好卡在"已切 AFS、还没切回 MF"之间 → 焦点留在 AFS 自己漂，
+  表现为"点了一下反而糊了"。现在整轮未跑完一律不受理（日志「上一轮锁焦还没走完，忽略这次点击」）。
+- **查到并写死的协议结论**：官方的半按在 G9 的 Wi-Fi 上**不存在**——
+  ① 社区维护的 cam.cgi 命令表里没有 halfpress，只有 `camcmd&value=capture` 与 `camctrl&type=touchcapt`；
+  ② 官方 LUMIX SDK 的「AF/AE lock (half-press)」是 USB/PTP 的库；
+  ③ 端口实测 15740/15741（PTP/IP）在 Wi-Fi 上**关闭**，只有 80 / 60606 / 50001 开着；
+  ④ LUMIX Sync 的蓝牙快门遥控支持表里没有 G9 一代（只到 G9II）。
+  所以这条线不做，现在的"MF 冻住"就是上限，成片结果与机身半按+全按一致。
+- **验收**：`对焦 (486/648) 用 touch -> ok` → 0.97s 后 `锁焦 ok`，绿框 400ms 后淡出；
+  750ms 时再点被守卫拦下、第一轮照常锁完；拍照 `capture ok`、剩余 5098→5097；
+  进相册 `total=87，取到 87 条（2 页）`、返回后图传恢复并提示「已回到取景」；crash buffer 与 `E G9Remote` 全空。
+
 ## v1.16.0（2026-12-22）—— 迭代残余大扫除：删 EXIF 链路与 8 个死函数
 
 - **由来**：v1.15.1 把"拍照必读 EXIF"改成"curmenu 读不到才读"，但**整条 EXIF 兜底链路的代码还在**。

@@ -320,30 +320,7 @@
             android:src="@drawable/ic_sliders" />
     </LinearLayout>
 
-    <!-- ================= 底栏：浮在画面底部，不占高度 ================= -->
-    <LinearLayout
-        android:id="@+id/dock"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
-        android:background="@drawable/scrim_bottom"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
-        android:paddingTop="28dp"
-        android:paddingBottom="12dp">
-
-        <TextView
-            android:id="@+id/afBtn"
-            android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:background="@drawable/bg_pill"
-            android:gravity="center"
-            android:paddingHorizontal="20dp"
-            android:text="AF"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
-    </LinearLayout>
+    <!-- v1.16.1：底栏（只有 AF 键）整块删除 —— 点画面对焦已经等效于半按快门后锁焦 -->
 
     <!-- ================= 右侧竖排操作列：录制 / 拍照 / 相册 =================
          用户定稿顺序（v1.9.2）：上 录制 → 中 拍照 → 下 相册。

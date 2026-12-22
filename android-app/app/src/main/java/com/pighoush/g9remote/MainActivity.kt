@@ -8,6 +8,9 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import android.view.GestureDetector
 import android.view.Gravity
@@ -136,20 +139,21 @@ class MainActivity : Activity() {
     /** 当前这一轮"点哪锁哪"的协程。连点时取消上一轮，避免两次锁焦互相踩 */
     private var focusJob: Job? = null
 
-    /** AF 键半按：按下时长，松开时按它补齐"合焦所需时间"再切 MF 冻住 */
-    private var afDownAt = 0L
+    /** 对焦框的收尾计时（锁焦成功后 400ms 淡出 / 兜底 4s 超时），同一时刻只留一个 */
+    private var reticleJob: Job? = null
 
-    /** AF 键按下的流程（MF → touch on → AFS）。故意不在松手时取消它：
-     *  快速点一下也要让它把 on 和 AFS 发出去，否则等于没按 */
-    private var afDownJob: Job? = null
-
-    /** AF 键松开的流程（touch off → 等够合焦时间 → MF 冻住） */
-    private var afUpJob: Job? = null
+    /** 锁焦成功的轻震动。拿不到就静默跳过（有的机器没马达） */
+    private val vibrator: Vibrator? by lazy {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                (getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+            else @Suppress("DEPRECATION") getSystemService(VIBRATOR_SERVICE) as Vibrator
+        }.getOrNull()
+    }
 
     /** 点画面对焦用命中的协议写法（touch / touchaf），一次装机定案后固化 */
     private val prefs by lazy { getSharedPreferences("g9remote", MODE_PRIVATE) }
     private lateinit var topBar: View
-    private lateinit var dock: View
     private lateinit var actionColumn: View
     private lateinit var linkDot: TextView
     private lateinit var linkText: TextView
@@ -178,7 +182,6 @@ class MainActivity : Activity() {
     private lateinit var hostField: EditText
     private lateinit var shutterBtn: View
     private lateinit var recBtn: ImageView
-    private lateinit var afBtn: View
     private lateinit var galleryBtn: View
     private lateinit var logPanel: ScrollView
     private lateinit var logView: TextView
@@ -215,7 +218,6 @@ class MainActivity : Activity() {
         recTime = find(R.id.recTime)
         stage = find(R.id.stage)
         topBar = find(R.id.topBar)
-        dock = find(R.id.dock)
         linkDot = find(R.id.linkDot)
         linkText = find(R.id.linkText)
         modeGuessValue = find(R.id.modeGuessValue)
@@ -243,7 +245,6 @@ class MainActivity : Activity() {
         hostField = find(R.id.hostField)
         shutterBtn = find(R.id.shutterBtn)
         recBtn = find(R.id.recBtn)
-        afBtn = find(R.id.afBtn)
         galleryBtn = find(R.id.galleryBtn)
         actionColumn = find(R.id.actionColumn)
         logPanel = find(R.id.logPanel)
@@ -304,25 +305,9 @@ class MainActivity : Activity() {
             if (!v.isEnabled) return@setOnClickListener
             if (recording || screen.cam?.recActive == true) stopRecording() else startRecording()
         }
-        // AF 键 = 真·半按快门（v1.15.0，口径来自开源安卓遥控 App PKRemote）：
-        // 按住 = 合焦中（MF 停自由 AF → touch on 移框到中心 → 切 AFS 让它合），
-        // 松手 = 冻住 + touch off 释放。原来这里是 onClick（中心锁焦）+ 长按解锁，手感不是"半按"。
-        afBtn.setOnTouchListener { v, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(70).start()
-                    halfPressDown()
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(70).start()
-                    halfPressUp()
-                    true
-                }
-                else -> false
-            }
-        }
-        // 长按不再需要：半按按下时若相机还停在 MF（上次点哪锁哪留下的），会自动先恢复 AFS 再合焦
+        // 底栏的 AF 键在 v1.16.1 删除：点画面对焦（focusAndLock）已经是
+        // MF → touch 移框 → AFS 合焦 → MF 冻住，和"半按后松手锁住"结果一致，
+        // 单独一个 AF 键反而多一条要维护的路径。
         galleryBtn.setOnClickListener { openGallery() }
         noticeOk.setOnClickListener { noticeBar.visibility = View.GONE }
 
@@ -551,10 +536,9 @@ class MainActivity : Activity() {
             }
         }
 
-        // ---- 底栏：什么能用、什么不能用，一律用透明度明说
+        // ---- 快门/相册：什么能用、什么不能用，一律用透明度明说
         val ready = s.phase == Phase.READY
         shutterBtn.alpha = if (ready) 1f else 0.3f
-        afBtn.alpha = if (ready) 1f else 0.3f
         // 录像中不开相册：进 play 会把录像断掉
         galleryBtn.alpha = if (ready && !recording && !active) 1f else 0.3f
 
@@ -1478,56 +1462,10 @@ class MainActivity : Activity() {
     }
 
     /**
-     * AF 键 · 按下 = 半按快门（v1.15.0）。
-     *
-     * 口径来源：开源安卓遥控 App **MRSa/PKRemote** 的 `PanasonicAutoFocusControl`，
-     * 它的 `halfPressShutter(isPressed)` 就是成对发
-     * `camctrl&type=touch&value=500/500&value2=on|off` —— 按下 on、松开 off。
-     * G9 实测两种都回 ok（之前我们只发过 on，从没发过 off）。
-     *
-     * 顺序仍然是 v1.13.3 证明过的那套：先 MF 停掉自由 AF（AFS 自由 AF 期间 touch 一律 err_reject），
-     * 再 touch 移框到中心，最后切 AFS 让它按框合焦。差别只在**不再立刻切回 MF**：
-     * 按住期间留在 AFS，相机持续合焦 —— 这就是"半按"的手感；松手才冻住。
+     * v1.16.1：原来这里是 `halfPressDown()` / `halfPressUp()`（AF 键按住 = 半按、松手 = 冻住）。
+     * 用户实拍后判定「点画面对焦」和「AF 半按松手锁住」观感一致，AF 键成了重复入口，已连同底栏一起删除。
+     * 半按那条路的唯一独有价值是"按住期间相机持续合焦"，实际拍摄里没人会隔着手机按住找焦，故不迁移。
      */
-    private fun halfPressDown() {
-        if (!canOperate()) return
-        afDownAt = SystemClock.uptimeMillis()
-        lastFocusAt = afDownAt
-        focusJob?.cancel()
-        afDownJob?.cancel()
-        afUpJob?.cancel()
-        afDownJob = scope.launch {
-            runCatching { client.setSetting("focusmode", "mf") }
-            delay(FOCUS_ARM_MS)
-            val r = runCatching { client.touchHold(500, 500, true) }.getOrDefault("")
-            log("半按 down -> touch on " + oneLine(r))
-            // 让相机按中心框合焦；按住期间保持在 AFS 就是"半按"的观感
-            runCatching { client.setSetting("focusmode", "afs") }
-            update(screen.phase, flash = "半按 · 合焦中")
-        }
-    }
-
-    /** AF 键 · 松开 = 半按抬起：释放触摸 AF，并按"合焦所需时间"补齐后再切 MF 冻住 */
-    private fun halfPressUp() {
-        if (!canOperate()) return
-        val held = SystemClock.uptimeMillis() - afDownAt
-        afUpJob?.cancel()
-        afUpJob = scope.launch {
-            val off = runCatching { client.touchHold(500, 500, false) }.getOrDefault("")
-            log("半按 up -> touch off " + oneLine(off) + "（按住 ${held}ms）")
-            // 快速点一下时按下流程可能还没把 AFS 切上，这里等够 ARM+SETTLE 再冻，保证真的合过焦
-            val need = (FOCUS_ARM_MS + FOCUS_SETTLE_MS) - held
-            if (need > 0) delay(need)
-            val lr = runCatching { client.setSetting("focusmode", "mf") }.getOrNull().orEmpty()
-            if (lr.contains("<result>ok</result>")) {
-                log("半按松开：焦点已锁")
-                update(screen.phase, flash = "焦点已锁")
-            } else {
-                log("半按松开切 MF 失败：" + oneLine(lr))
-                update(screen.phase, flash = "锁焦失败", flashError = true)
-            }
-        }
-    }
 
     // ---------------------------------------------------------------- 点画面对焦（v1.13.0）
 
@@ -1559,6 +1497,13 @@ class MainActivity : Activity() {
         val now = SystemClock.uptimeMillis()
         if (now - lastFocusAt < FOCUS_COOLDOWN_MS) {
             log("对焦冷却中（${now - lastFocusAt}ms），忽略这次点击")
+            return
+        }
+        // 冷却窗只有 500ms，而整条锁焦要 ~1.2s。期间再点会 focusJob.cancel()，
+        // 上一轮如果正卡在"已切 AFS、还没切回 MF"之间，焦点就被丢在 AFS 里自己漂——
+        // 表现为"点了一下反而糊了"。整轮跑完之前一律不受理（v1.16.1 修）。
+        if (focusJob?.isActive == true) {
+            log("上一轮锁焦还没走完，忽略这次点击")
             return
         }
         lastFocusAt = now
@@ -1609,6 +1554,7 @@ class MainActivity : Activity() {
             log("对焦 ($nx/$ny) " + if (used.isEmpty()) "两种写法都没回 ok -> $line" else "用 $used -> $line")
             if (!ok) {
                 log("对焦被拒：$line")
+                hideFocusReticle()
                 update(screen.phase, flash = "对焦没回 ok", flashError = true)
                 return@launch
             }
@@ -1623,10 +1569,14 @@ class MainActivity : Activity() {
             val lr = runCatching { client.setSetting("focusmode", "mf") }.getOrNull().orEmpty()
             if (lr.contains("<result>ok</result>")) {
                 log("锁焦 ok：MF → touch → AFS 合焦 → MF 冻住")
-                update(screen.phase, flash = "焦点已锁")
+                markFocusLocked()
+                // 不再弹"焦点已锁"文字：那句气泡正压在框心、挡住主体，
+                // 绿框 + 一次轻震本身就是"可以按了"的确认（v1.16.1）。
+                update(screen.phase)
             } else {
                 log("锁焦失败： " + oneLine(lr))
-                update(screen.phase, flash = "锁焦失败 · 按一下 AF 键恢复", flashError = true)
+                hideFocusReticle()
+                update(screen.phase, flash = "锁焦失败 · 点一下画面重试", flashError = true)
             }
         }
     }
@@ -1635,13 +1585,19 @@ class MainActivity : Activity() {
     private fun oneLine(s: String) = s.replace(Regex("\\s+"), " ").trim().take(70)
 
     /**
-     * 对焦框落在手指位置，缩一下就淡出。
-     * 只做"点到了这里"的确认 —— 相机不回报合焦与否，App 不编"已合焦"。
+     * 对焦框落在手指位置，缩一下就停在那儿（不再自己 700ms 淡出）。
+     *
+     * v1.16.1 前：框 700ms 自己消失，而整条锁焦要 ~1.2s 才走完 —— 等到真锁住时框早就没了，
+     * 缺了机身那种"绿框一亮、可以按了"的确认感。现在框一直留到 [markFocusLocked]
+     * 或 [hideFocusReticle] 收尾，并留 4s 超时兜底（网络卡住时不会永远挂在画面上）。
      */
     private fun showFocusReticle(vx: Float, vy: Float) {
         val w = if (focusReticle.width > 0) focusReticle.width else dp(74)
         val h = if (focusReticle.height > 0) focusReticle.height else dp(74)
         focusReticle.animate().cancel()
+        reticleJob?.cancel()
+        reticleJob = scope.launch { delay(4000); hideFocusReticle() }
+        focusReticle.setBackgroundResource(R.drawable.focus_reticle)
         focusReticle.visibility = View.VISIBLE
         focusReticle.alpha = 1f
         focusReticle.x = vx - w / 2f
@@ -1649,11 +1605,30 @@ class MainActivity : Activity() {
         focusReticle.scaleX = 1.25f
         focusReticle.scaleY = 1.25f
         focusReticle.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
-        scope.launch {
-            delay(700)
-            focusReticle.animate().alpha(0f).setDuration(220)
-                .withEndAction { focusReticle.visibility = View.GONE }.start()
+    }
+
+    /** 锁焦成功：框换绿描边 + 一次轻震动 + 停 400ms 再淡出（"可以按快门了"的确认） */
+    private fun markFocusLocked() {
+        focusReticle.setBackgroundResource(R.drawable.focus_reticle_locked)
+        focusReticle.animate().cancel()
+        focusReticle.visibility = View.VISIBLE
+        focusReticle.alpha = 1f
+        focusReticle.scaleX = 1.12f
+        focusReticle.scaleY = 1.12f
+        focusReticle.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
+        runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(18, 90)) }
+        reticleJob?.cancel()
+        reticleJob = scope.launch {
+            delay(400)
+            hideFocusReticle()
         }
+    }
+
+    /** 框淡出并归位 GONE */
+    private fun hideFocusReticle() {
+        focusReticle.animate().cancel()
+        focusReticle.animate().alpha(0f).setDuration(220)
+            .withEndAction { focusReticle.visibility = View.GONE }.start()
     }
 
     // ---------------------------------------------------------------- B 门
@@ -1839,7 +1814,6 @@ class MainActivity : Activity() {
         chromeOn = !chromeOn
         val dur = 190L
         slide(topBar, up = true, dur = dur)
-        slide(dock, up = false, dur = dur)
         // 右侧操作列跟着底栏一起让位：画面要能整块空出来
         slide(actionColumn, up = false, dur = dur)
         // REC 标签跟着顶栏一起让位，不然录像时顶栏一展开就把秒数压住了

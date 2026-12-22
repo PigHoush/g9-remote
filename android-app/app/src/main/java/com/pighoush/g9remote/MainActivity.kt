@@ -175,6 +175,8 @@ class MainActivity : Activity() {
     /** 上一次布局真正用的缩放系数（可能被屏高压低）与"是否被压低" */
     private var appliedScale: Float? = null
     private var appliedLimited = false
+    /** 实测高度超出可用带时的"反算系数"（只降不升，用户改缩放时清掉） */
+    private var fitScaleOverride: Float? = null
     /** 相机是否已就绪（Phase.READY）；参数键/锁槽/三颗键只在就绪后才许出现 */
     private var camReady = false
     /** 五件套一起淡入淡出的时长（ms）——一个常数，三棵子树共用，不许各自写数 */
@@ -477,6 +479,7 @@ class MainActivity : Activity() {
                 if (!fromUser) return
                 val k = progressToScale(p)
                 prefs.edit().putFloat("ui_scale", k).apply()
+                fitScaleOverride = null          // 用户重新选过系数，旧的"反算压低值"作废
                 alignCornerButtons()
                 // 尺寸这一轮可能只是排了队，等下一轮 layout 算完再按"实际生效值"回写文案
                 scaleValue.post { syncScaleUi() }
@@ -491,6 +494,7 @@ class MainActivity : Activity() {
         })
         scaleAuto.setOnClickListener {
             prefs.edit().remove("ui_scale").apply()
+            fitScaleOverride = null
             syncScaleUi()
             alignCornerButtons()
             log("界面缩放：恢复自动（" + String.format(Locale.US, "×%.2f", autoScale()) + "）")
@@ -705,17 +709,28 @@ class MainActivity : Activity() {
         val h = root.height
         if (w <= 0 || h <= 0) return
         if (moreBtnView.height == 0 || lockTrack.height == 0 || topBar.height == 0) return   // 还没量过
-        val bandTop = (topBar.height + dp(6)).toFloat()
+        // 可用带的上沿取 topBar 的"内容底"，不是整个 View 底：顶栏那 26dp paddingBottom 是
+        // 渐变遮罩的留白（无人使用），算进来等于白白少掉 26dp，缩放上限被压得很低（v1.18.14）。
+        val bandTop = (topBar.height - topBar.paddingBottom + dp(4)).toFloat()
         val bandBottom = (h - dp(LOCK_BOTTOM_DP)).toFloat()
         val band = bandBottom - bandTop
         val density = resources.displayMetrics.density
 
         // 基准整组高（dp）：参数键 38 + gap 14 + 列(56*3+14*2) + gap 14 + 槽 96 = 358dp
         val BASE_STACK_DP = 358f
-        var k = effectiveScale()
-        val kFit = (band / density) / BASE_STACK_DP       // 刚好放得下的系数
-        val limited = k > kFit
-        if (limited) k = kFit
+        // 整组高用"逐个取整后相加"来算：理论 dp 放得下、五个部件各自 roundToInt 完会多出十几 px，
+        // 多出来的那点会让整组顶到顶栏下沿，拍照键就被挤离屏中（v1.18.13 踩到，小米上偏 28px）。
+        fun stackPxOf(kk: Float): Int {
+            fun p(baseDp: Float): Int = (baseDp * kk * density).roundToInt()
+            val gap = p(CORNER_GAP_DP.toFloat())
+            return p(38f) + gap + (p(56f) * 3 + gap * 2) + gap + p(SLOT_H_DP.toFloat())
+        }
+        var k = fitScaleOverride ?: effectiveScale()
+        var limited = stackPxOf(k) > band
+        if (limited) {
+            // 每次降 0.5%，直到"含取整"的整组真能塞进可用带
+            while (k > MIN_SCALE && stackPxOf(k) > band) k -= 0.005f
+        }
         k = k.coerceIn(MIN_SCALE, MAX_SCALE)
         appliedScale = k
         appliedLimited = limited
@@ -771,12 +786,39 @@ class MainActivity : Activity() {
             return
         }
 
-        // ② 尺寸定了，算位置：整组（参数键 + 列 + 槽）在"顶栏下沿 … 屏底−10dp"里居中
+        // ② 尺寸定了，算位置。锚点 = **拍照键中心对准屏高中线**（横握时那条中线正对机身充电口/竖屏中线），
+        // 不是"整组在带内居中"——整组上轻下重（参数键在上、锁槽在下），居中会把快门推下去一小截，
+        // 用户实测能看出来："以拍照键对准手机充电口"。列高 = 3 键 + 2 缝，几何中心就是中间那颗快门键。
         val colH = actionColumn.height.toFloat()
         if (colH <= 0f) return
         val total = morePx + gapPx + colH + gapPx + lockTrack.height
-        val stackTop = if (total <= band) bandTop + (band - total) / 2f
-                       else bandTop                       // 越界时贴住上沿（下面的 k 已压过，正常不会到这儿）
+        // 实测整组比"参数键+三键+缝+槽"的理论值还高十几 px（列自身余量），
+        // 理论放得下、实际塞不进去时，整块会被顶到顶栏下沿，拍照键就离开屏中线。
+        // 这里用实测高度反算，按比例再压一点并重排一轮（只降不升，最多几次就收敛）。
+        if (total > band + 0.5f) {
+            val k2 = (k * (band - dp(1)) / total).coerceAtLeast(MIN_SCALE)
+            if (k2 < k - 0.002f) {
+                fitScaleOverride = k2
+                appliedLimited = true
+                root.post { alignCornerButtons() }
+                return
+            }
+        } else if (fitScaleOverride != null) {
+            appliedLimited = true
+        }
+        val colTopWant = h / 2f - colH / 2f
+        val stackTopMax = bandBottom - total
+        val stackTopWant = colTopWant - morePx - gapPx
+        // 锚点优先于"整组别超界"：想对准屏中却撞到顶栏下沿、或整组底压到屏底时，宁可按 1% 降 k 重排，
+        // 直到参数键在顶栏下沿之下、锁槽仍在屏底之上、拍照键稳在屏中线上（最多压到 0.75）。
+        if ((stackTopWant < bandTop - 0.5f || stackTopWant + total > bandBottom + 0.5f) && k > MIN_SCALE + 0.001f) {
+            fitScaleOverride = (k - 0.01f).coerceAtLeast(MIN_SCALE)
+            appliedLimited = true
+            root.post { alignCornerButtons() }
+            return
+        }
+        // 只在这条带里挪最小的量，避免为了对准中线把参数键顶进顶栏、或把槽推出屏底
+        val stackTop = stackTopWant.coerceIn(bandTop, stackTopMax.coerceAtLeast(bandTop))
         val colTop = stackTop + morePx + gapPx
         val colCx = w - dp(14) - btnPx / 2f
 
@@ -796,7 +838,7 @@ class MainActivity : Activity() {
         // 缩放系数/尺寸/位置变一次就打一行，排查"某台机器按钮贴边/重叠/偏小"时直接看数
         val geo = "屏 ${w}x$h，缩放 ×" + String.format(Locale.US, "%.2f", k) +
             (if (scaleFromUser()) "（手动）" else "（自动）") +
-            "，按钮 ${btnPx}，参数键 ${morePx}，列顶 ${colTop.toInt()}，列高 ${colH.toInt()}，槽 ${lockTrack.height}，图标 ${iconPx}，行程 ${lockTravel.toInt()}，槽底 ${(colTop + colH + gapPx + lockTrack.height).toInt()}"
+            "，按钮 ${btnPx}，参数键 ${morePx}，列顶 ${colTop.toInt()}，列高 ${colH.toInt()}，快门中心 ${(colTop + colH / 2f).toInt()}（屏中 ${h / 2}），槽 ${lockTrack.height}，图标 ${iconPx}，行程 ${lockTravel.toInt()}，槽底 ${(colTop + colH + gapPx + lockTrack.height).toInt()}，带 ${bandTop.toInt()}~${bandBottom.toInt()}，整组 ${total.toInt()}"
         if (geo != lastGeoLog) {
             lastGeoLog = geo
             log("右侧列几何：$geo")

@@ -125,12 +125,18 @@ class MainActivity : Activity() {
      * 而且要长按 0.8s 才解锁 —— 短按只抖一下，防止擦拭/搬动屏幕时把锁定解开。
      */
     private var screenLocked = false
-    /** 锁图标按下的时刻与"长按判断"协程 */
-    private var lockHoldAt = 0L
-    private var lockHoldJob: Job? = null
     /** 上一次解锁的时刻。锁/解锁现在共用同一颗键，理论上不会再"重派发"，
      *  但保留这个时间戳可以挡住极少见的连点时序（解锁瞬间又锁上）。 */
     private var unlockedAt = 0L
+    /** 锁定键下拉手势：按下点、是否在拖动 */
+    private var lockDownY = 0f
+    private var lockDragging = false
+    /** v1.18.5：⚙ 与锁键的对齐偏移（translation，不是 layout 位置）。
+     *  锁键的竖直拖动手势要在这个基线上叠加，所以必须存下来。 */
+    private var moreBaseTy = 0f
+    private var moreBaseTx = 0f
+    private var lockBaseTy = 0f
+    private var lockBaseTx = 0f
     /** 上一帧图传的像素尺寸：相机切模式会换一套尺寸，变了就要重贴红框与 REC */
     private var frameW = 0
     private var frameH = 0
@@ -145,6 +151,7 @@ class MainActivity : Activity() {
     private lateinit var stage: View
     private lateinit var focusReticle: View
     private lateinit var lockHint: View
+    private lateinit var moreBtnView: View
 
     /** 上一次发 touch 对焦的时间（uptimeMillis）。G9 合完一次 AF 前会拒收新命令，用它做冷却 */
     private var lastFocusAt = 0L
@@ -231,6 +238,12 @@ class MainActivity : Activity() {
         recTime = find(R.id.recTime)
         stage = find(R.id.stage)
         lockHint = find(R.id.lockHint)
+        moreBtnView = find(R.id.moreBtn)
+        // v1.18.5：⚙ 与锁键对齐到右侧操作列的同一条中轴、上下各 gap，两键关于列中心对称。
+        // 用根布局的 layout 变化触发（操作列是 center_vertical，随屏幕高度变；4:3 与手机比例差别很大）。
+        (lockHint.parent as? View)?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            alignCornerButtons()
+        }
         topBar = find(R.id.topBar)
         linkDot = find(R.id.linkDot)
         linkText = find(R.id.linkText)
@@ -333,44 +346,40 @@ class MainActivity : Activity() {
         galleryBtn.setOnClickListener { openGallery() }
         noticeOk.setOnClickListener { noticeBar.visibility = View.GONE }
 
-        // 锁屏（v1.17.0）：**只有一颗常驻的锁键**（右侧最下面、相册键正下方，与顶栏 ⚙ 上下对立、同尺寸）。
-        // 未锁 → 点一下锁上；已锁 → 必须长按 LOCK_HOLD_MS 才解锁。两种状态同一个位置，
-        // 用户不用记两个地方；放在左边也离顶栏那颗 ⚙ 足够远，不会误碰。
+        // 锁屏（v1.17.0 → v1.18.5）：**一颗常驻锁键，锁定 / 解锁都靠"按住往下滑"**。
+        // 原来"点一下锁上、长按 0.8s 解锁"改了：长按在 4:3 屏上离边缘近，按着不稳；
+        // 现在往下滑够 SLIDE_TOGGLE_DP 才切换状态（锁定、解锁同一动作），滑不够弹回原位只轻震一下。
+        // 位置由 alignCornerButtons() 对齐到操作列中轴、相册键下方 gap。
         lockHint.setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    lockHoldAt = SystemClock.uptimeMillis()
-                    v.animate().scaleX(1.14f).scaleY(1.14f).setDuration(120).start()
-                    lockHoldJob?.cancel()
-                    lockHoldJob = scope.launch {
-                        delay(LOCK_HOLD_MS)
-                        if (screenLocked) setLocked(false)
+                    lockDownY = e.rawY
+                    lockDragging = true
+                    v.animate().scaleX(1.08f).scaleY(1.08f).setDuration(110).start()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (lockDragging) {
+                        val dy = (e.rawY - lockDownY).coerceAtLeast(0f)
+                        v.translationY = lockBaseTy + dy.coerceAtMost(dp(SLIDE_HINT_DP).toFloat())
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    lockHoldJob?.cancel()
-                    lockHoldJob = null
+                    val dy = if (lockDragging) e.rawY - lockDownY else 0f
+                    val fired = lockDragging && e.actionMasked == MotionEvent.ACTION_UP && dy >= dp(SLIDE_TOGGLE_DP)
+                    lockDragging = false
                     v.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
-                    val held = SystemClock.uptimeMillis() - lockHoldAt
-                    if (!screenLocked) {
-                        // 没锁：点（或按住）一下就锁上。
-                        // 但长按解锁的那次松手必须排除：800ms 时已经解锁了，UP 再走到这里会立刻又锁上
-                        // （真机实测过：长按 1.2s 后日志是 已解锁 → 点击锁定键，屏幕停回锁定态）。
-                        if (SystemClock.uptimeMillis() - unlockedAt < 600L) {
-                            log("锁屏：刚解锁，忽略这次锁定")
-                            return@setOnTouchListener true
+                    if (fired) {
+                        log(if (screenLocked) "锁屏：向下滑动 → 解锁" else "锁屏：向下滑动 → 锁定")
+                        setLocked(!screenLocked)
+                    } else {
+                        if (e.actionMasked == MotionEvent.ACTION_UP) {
+                            buzz(10L, 60)
+                            if (!screenLocked) showFlash("按住锁图标往下滑：锁定", false)
                         }
-                        log("锁屏：点击锁定键")
-                        setLocked(true)
-                    } else if (held < LOCK_HOLD_MS) {
-                        // 已锁：短按只抖一下 + 轻振，告诉"要按住不放"，不解锁
-                        val d = dp(5).toFloat()
-                        v.animate().translationX(d).setDuration(55).withEndAction {
-                            v.animate().translationX(0f).setDuration(55).start()
-                        }.start()
-                        buzz(10L, 60)
                     }
+                    v.animate().translationY(lockBaseTy).setDuration(150).start()
                     true
                 }
                 else -> false
@@ -527,32 +536,79 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 锁屏开关（v1.17.0）。
-     * 锁上 = 收起顶栏与右侧操作列、关掉所有面板、画面上的点击全部不理；
-     * 右下角那颗常驻的锁图标留在原地（锁定时更亮），短按抖一下，长按 [LOCK_HOLD_MS] 才解锁。
+     * 锁屏开关（v1.17.0 / 手势 v1.18.5）。
+     * 锁上 = 收起顶栏与右侧操作列、藏掉 ⚙、关掉所有面板、画面上的点击全部不理；
+     * 右下角那颗常驻的锁图标留在原地（锁定时更亮），**按住往下滑**才切换（锁定与解锁同一个动作）。
      * 相机侧照常图传/录像，锁定只是本地 UI 层的事，不发任何 cam.cgi。
      */
     private fun setLocked(on: Boolean) {
         if (screenLocked == on) return
         screenLocked = on
-        lockHoldJob?.cancel()
-        lockHoldJob = null
         // 这颗键常驻，永远可点：锁定时实一点（1.0），平时半透明（0.75）不抢画面
         lockHint.animate().alpha(if (on) 1f else 0.75f).setDuration(180).start()
         lockHint.scaleX = 1f
         lockHint.scaleY = 1f
-        lockHint.translationX = 0f
+        // 位移要回到"对齐基线"，不能归零 —— 否则解锁后锁键会跳回屏幕最角落
+        lockHint.translationX = lockBaseTx
+        lockHint.translationY = lockBaseTy
         if (on) {
             closePanels()
             hideFocusReticle()
             if (chromeOn) toggleChrome()   // 顶栏 + 右侧列一起收走
+            syncMoreBtn()                   // ⚙ 不在顶栏里了，得自己藏
             buzz(16L, 90)
-            log("锁屏：已锁定（长按右下角锁图标 ${LOCK_HOLD_MS}ms 解锁）")
+            log("锁屏：已锁定（按住右下角锁图标往下滑解锁）")
         } else {
             unlockedAt = SystemClock.uptimeMillis()
             if (!chromeOn) toggleChrome()
+            syncMoreBtn()
             buzz(16L, 90)
             log("锁屏：已解锁")
+        }
+    }
+
+    /**
+     * **⚙ 与锁键的对齐（v1.18.5）**。
+     *
+     * 用户原话：「大疆 CrystalSky 按钮跟锁定按钮太靠近边缘，触控不方便」「设置往录制按钮靠近一点，
+     * 锁定按钮靠近相册按钮一点，这两个按钮位置对立」。
+     * 4:3 屏（2048×1536）比手机短，顶/底边到操作列的距离很小，所以不再让它们贴屏幕边，
+     * 改成**跟着操作列走**：⚙ 在录制键上方 gap、锁键在相册键下方 gap，两键同一中轴、关于列中心对称。
+     *
+     * 用 translation 而不是改 margin：操作列是 center_vertical，屏幕高度一变位置就变，
+     * 而且锁定时操作列会 GONE —— 布局参数会失效，translation 却是相对"当前布局位置"的稳定偏移。
+     */
+    private fun alignCornerButtons() {
+        val root = lockHint.parent as? View ?: return
+        val w = root.width
+        val h = root.height
+        if (w <= 0 || h <= 0) return
+        if (moreBtnView.height == 0) return   // 还没量过，等下一次 layout 回调
+        val gap = dp(CORNER_GAP_DP)
+        // 操作列几何：三颗 56dp + 两个 gap，垂直居中；列右边缘距屏幕右边 14dp（见布局 actionColumn）
+        val colH = dp(56) * 3 + dp(CORNER_GAP_DP) * 2
+        val colTop = (h - colH) / 2f
+        val colBottom = colTop + colH
+        val colCx = w - dp(14) - dp(56) / 2f
+        moreBaseTy = (colTop - gap - moreBtnView.height) - moreBtnView.top
+        moreBaseTx = colCx - (moreBtnView.left + moreBtnView.right) / 2f
+        lockBaseTy = (colBottom + gap) - lockHint.top
+        lockBaseTx = colCx - (lockHint.left + lockHint.right) / 2f
+        moreBtnView.translationX = moreBaseTx
+        moreBtnView.translationY = moreBaseTy
+        lockHint.translationX = lockBaseTx
+        lockHint.translationY = lockBaseTy
+    }
+
+    /** ⚙ 现在不在顶栏里，收起界面栏 / 锁定时要自己藏（否则会孤零零留在画面上） */
+    private fun syncMoreBtn() {
+        if (chromeOn && !screenLocked) {
+            moreBtnView.visibility = View.VISIBLE
+            moreBtnView.animate().alpha(1f).setDuration(160).start()
+        } else {
+            moreBtnView.animate().alpha(0f).setDuration(160).withEndAction {
+                if (!chromeOn || screenLocked) moreBtnView.visibility = View.INVISIBLE
+            }.start()
         }
     }
 
@@ -2008,6 +2064,7 @@ class MainActivity : Activity() {
             moreOpen = false
         }
         log(if (chromeOn) "展开界面栏" else "收起界面栏（双击画面恢复）")
+        syncMoreBtn()   // ⚙ 已移出顶栏，收起/展开要跟着一起显隐
     }
 
     /** 把一条栏往上 / 往下滑出去再滑回来，透明度同步 */
@@ -2375,9 +2432,14 @@ class MainActivity : Activity() {
         private const val FOCUS_RETRY_MS = 450L
 
         /**
-         * 锁屏态按住多久才算"解锁"。系统默行长按约 500ms，擦拭/搬动屏幕时
-         * 手掌掠过很容易凑满，所以拉长到 0.8s，并配合按下放大给反馈。
+         * 锁键下拉切换阈值（v1.18.5）。取代原来的"长按 0.8s 解锁"：
+         * 在 4:3 屏上按着不放本来就别扭，改成一划就切换、划不够弹回，误触率更低。
+         * 26dp 约等于一根手指划过一格的行程，SLIDE_HINT_DP 是拖动时的最大视觉位移。
          */
-        private const val LOCK_HOLD_MS = 800L
+        private const val SLIDE_TOGGLE_DP = 26
+        private const val SLIDE_HINT_DP = 34
+
+        /** ⚙ / 锁键与右侧操作列之间、以及操作列内部按钮之间的统一间距 */
+        private const val CORNER_GAP_DP = 14
     }
 }

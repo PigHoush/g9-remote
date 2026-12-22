@@ -318,15 +318,6 @@
             android:textColor="@color/text_tertiary"
             android:textSize="11sp"
             android:visibility="gone" />
-
-        <ImageView
-            android:id="@+id/moreBtn"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:background="@drawable/bg_circle"
-            android:contentDescription="设置与日志"
-            android:padding="10dp"
-            android:src="@drawable/ic_sliders" />
     </LinearLayout>
 
     <!-- v1.16.1：底栏（只有 AF 键）整块删除 —— 点画面对焦已经等效于半按快门后锁焦 -->
@@ -625,6 +616,23 @@
         android:textColor="@color/text_primary"
         android:textSize="12sp"
         android:visibility="gone" />
+    <!-- 设置键 ⚙（v1.18.5 搬家）：**不再挂在顶栏里**。
+         4:3 屏（CrystalSky 2048×1536）上它原来贴顶 10dp、离右边 16dp，手指够不到；
+         现在和下面那颗锁键一样，作为根布局的独立子视图放在"右侧操作列"的正上／正下方，
+         运行时由 MainActivity.alignCornerButtons() 把它们对齐到操作列同一条中轴、
+         上下各留 CORNER_GAP_DP 的间距 —— 两键关于操作列中心对称（用户说的"位置对立"）。
+         落点用 translationY 实现，所以这里给的是接近屏幕边的初值，只是布局前的占位。 -->
+    <ImageView
+        android:id="@+id/moreBtn"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
+        android:layout_gravity="end|top"
+        android:layout_marginEnd="14dp"
+        android:background="@drawable/bg_circle"
+        android:contentDescription="设置与日志"
+        android:padding="10dp"
+        android:src="@drawable/ic_sliders" />
+
     <!-- 锁屏键（v1.17.0）：**常驻一颗，位置永远不动**。
          位置 = 右侧一列的最下面、**相册键的正下方**，与顶栏右上角那颗 ⚙（菜单/设置）**上下对立**。
          尺寸与 ⚙ **完全同规格**：38dp / padding 10dp / bg_circle（⚙ 是 38dp、padding 10dp、bg_circle）。

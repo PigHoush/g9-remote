@@ -254,6 +254,12 @@ class MainActivity : Activity() {
         diagPanel = find(R.id.diagPanel)
         gearPanel = find(R.id.gearPanel)
         gearState = find(R.id.gearState)
+        // 长按状态行 = 验证 ISO 白名单（会短暂改 ISO，最后一档写回原值）。排障用，不是日常动作。
+        // 只读的档位打印仍在 captureIsoTable()（长按 ⚙ 的"更多参数"页不会触发它，需要时临时改调用即可）。
+        gearState.setOnLongClickListener {
+            verifyIsoWrites()
+            true
+        }
         gearPageBtn = find(R.id.gearPageBtn)
         gearRows = find(R.id.gearRows)
         hostField = find(R.id.hostField)
@@ -1217,12 +1223,19 @@ class MainActivity : Activity() {
                 // allmenu 的 iso 段就是相机自己列的档（auto / i_iso / L100 / L125 / L160 / 200…），
                 // 拿它打底、台账补全，新装即全档；顺序也天然是相机的升序，稳定不乱跳。
                 //
-                // v1.18.2：但 allmenu 是**全集**，不反映机身的「ISO 增量」设置。
-                // 增量 1EV 时机身只有 200/400/800/1600/3200/6400/12800/25600 这 8 档，
-                // 4000 / 5000 / 1250 这类 1/3 档写进去会被回 err_reject —— 摆在面板上就是
-                // "有这颗但点了没用"。所以先按探测到的步进过滤，只列这台真能写的档。
-                ordered += filterIsoByStep(menuOrder(type))
-                ordered += learned
+                // v1.18.4：allmenu 是**全集**，不反映机身「ISO 增量」——
+                // 增量 1EV 时 4000 / 5000 / 1250 这些 1/3 档写进去一律 err_reject，摆在面板上就是"点了没用"。
+                // 现在改成读 `curmenu` 的 `enable="yes"` 白名单（见 isoAllowedList），
+                // 这个属性跟着机身步进自动变，所以不用写死两张步进表、也不用试写探测。
+                // 读不出来才退回 allmenu 全集，由 err_reject 黑名单兜底。
+                val allow = isoAllowedList()
+                if (allow.isNotEmpty()) {
+                    ordered += allow
+                    ordered += learned.filter { it in allow }
+                } else {
+                    ordered += menuOrder(type)
+                    ordered += learned
+                }
             }
             "shtrspeed" -> {
                 // v1.18.1：allmenu 里**没有** shtrspeed（2026-12-21 探底：37 个 cmd_type 无此项），
@@ -1254,23 +1267,6 @@ class MainActivity : Activity() {
         return ordered.filter { it == cur || it !in bad }.map { gearLabelOf(type, it) to it }
     }
 
-    /**
-     * 按机身 ISO 步进过滤 allmenu 的档位。
-     *
-     * 步进没探测出来（未连接 / 录像档 / 相机拒写）就**不过滤**——宁可多列，也不凭空删档。
-     * 100 / 125 / 160 是扩展低感档，跟「ISO 增量」无关，两种步进下都在。
-     */
-    private fun filterIsoByStep(all: List<String>): List<String> {
-        if (gearStore.isoStep() != "1") return all
-        return all.filter { it in ISO_ALWAYS || it in ISO_STEP_1EV }
-    }
-
-    /** 与步进无关的档：自动 / 智能 ISO / 扩展低感 */
-    private val ISO_ALWAYS = setOf("auto", "i_iso", "100", "125", "160")
-
-    /** ISO 增量 = 1EV 时机身真实可选的主档（allmenu 里 4000 / 5000 / 1250 等都在此列之外） */
-    private val ISO_STEP_1EV = setOf("200", "400", "800", "1600", "3200", "6400", "12800", "25600")
-
     /** 已提示过的快门外表外编码，避免每次重建面板都刷同一句日志 */
     private var unknownShutterNote = ""
 
@@ -1294,48 +1290,7 @@ class MainActivity : Activity() {
         scope.launch {
             gearCentered.clear()
             if (screen.phase == Phase.READY) refreshGearValues()
-            ensureIsoStep()
             buildGear()
-        }
-    }
-
-    /**
-     * 测一次机身的 ISO 步进（1/3EV 还是 1EV），结论持久化，一台机器只测一次。
-     *
-     * 为什么要试写：协议里没有"ISO 增量"这个可读项（allmenu 37 个 cmd_type 无此项），
-     * 而这一步决定 iso 行该列 27 档还是 8 档 —— 不做就必然要往面板上摆一堆点了没反应的档。
-     * 做法：写 250（1EV 档下根本没有这个值），立刻回读，再把你原来的档还回去。
-     * 拒写（err_reject，例如录像档 / 相机还没放开设置）就**不下结论**，下次再试。
-     */
-    private var isoStepProbing = false
-    private suspend fun ensureIsoStep() {
-        if (gearStore.isoStep() != null || isoStepProbing) return
-        if (screen.phase != Phase.READY || recording || screen.cam?.recActive == true) return
-        isoStepProbing = true
-        try {
-            val cur = attrField(
-                runCatching { client.getSetting("iso") }.getOrNull().orEmpty(), "iso", "value"
-            )
-            val set = runCatching { client.setSetting("iso", "250") }.getOrNull().orEmpty().trim()
-            if (set.contains("err_reject")) {
-                log("ISO 步进探测：写 250 被拒，不判断")
-                return
-            }
-            delay(400)
-            val back = attrField(
-                runCatching { client.getSetting("iso") }.getOrNull().orEmpty(), "iso", "value"
-            )
-            val step = if (back == "250") "1/3" else "1"
-            // 立刻还原：这一步是为了量步进，不是替用户改曝光
-            if (cur.isNotEmpty() && cur != "250") {
-                runCatching { client.setSetting("iso", cur) }
-                delay(250)
-            }
-            gearStore.setIsoStep(step)
-            log("ISO 步进探测：写 250 → 回读 ${back.ifEmpty { "(空)" }} ⇒ 步进 $step（已还原 $cur）")
-            refreshGearValues()
-        } finally {
-            isoStepProbing = false
         }
     }
 
@@ -2178,6 +2133,148 @@ class MainActivity : Activity() {
     )
 
     private var probeRunning = false
+
+    /**
+     * **ISO 档位表采集（只读，一次采集一次机会）**。
+     *
+     * 要采两遍：机身菜单「ISO 增量」= 1/3EV 采一遍，再改成 1EV 采一遍。
+     * 每遍看 logcat 里 `ISO-DUMP` 开头的行，回答三件事：
+     *   1. `curmenu` 的 sensitivity 组到底列多少子项（27？8？）—— 决定能不能"只读判断步进"；
+     *   2. 子项 id 的后缀（`L100` / `100` / `iISO`）与它的 value 怎么对应 —— 决定解析写法；
+     *   3. allmenu 的 iso 段两遍是否一模一样（预计一样，用来确认 allmenu 不能当判据）。
+     * 采完把两遍结果写死成 `ISO_TABLE_13` / `ISO_TABLE_1` 两张常量表，运行期只读不写。
+     */
+    private fun captureIsoTable() {
+        if (probeRunning) {
+            showFlash("采集还在跑，等它跑完", true)
+            return
+        }
+        if (screen.phase != Phase.READY) {
+            showFlash("先连上相机再采集", true)
+            return
+        }
+        probeRunning = true
+        scope.launch {
+            showFlash("采集中…（只读）", false)
+            val cur = attrField(
+                runCatching { client.getSetting("iso") }.getOrNull().orEmpty(), "iso", "value"
+            )
+            val cm = runCatching { client.rawCurMenu() }.getOrNull().orEmpty()
+            val all = runCatching { client.settingValues("iso") }.getOrElse { emptyList() }
+            // sensitivity 组：先看有哪些 id、哪些带 value
+            val ids = Regex("<item id=\"(menu_item_id_sensitivity[^\"]*)\"").findAll(cm)
+                .map { it.groupValues[1] }.toList()
+            val withVal = Regex("<item id=\"(menu_item_id_sensitivity[^\"]*)\"[^>]*?\\bvalue=\"([^\"]*)\"")
+                .findAll(cm).map { it.groupValues[1] to it.groupValues[2] }.toList()
+            val cmdVals = Regex("<item id=\"(menu_item_id_sensitivity[^\"]*)\"[^>]*?\\bcmd_value=\"([^\"]*)\"")
+                .findAll(cm).map { it.groupValues[1] to it.groupValues[2] }.toList()
+            val i = cm.indexOf("menu_item_id_sensitivity")
+            val slice = if (i >= 0) cm.substring(i, minOf(cm.length, i + 1200)) else "(未找到 sensitivity 段)"
+            // 关键判据：curmenu 的 sensitivity 子项带 enable="yes/no" —— yes 就是当前这台机身可选的档。
+            // 子项 id 后缀带 L/H 前缀（L100 = 扩展低感、H16000 = 什么还没定），写回去只取数字部分。
+            val state = Regex("<item id=\"menu_item_id_sensitivity_([^\"]+)\"[^>]*?\\benable=\"(yes|no)\"")
+                .findAll(cm).map { it.groupValues[1] to it.groupValues[2] }.toList()
+            fun valueOf(suffix: String) = suffix.removePrefix("L").removePrefix("H")
+            val enabled = state.filter { it.second == "yes" }.map { valueOf(it.first) }
+            val disabled = state.filter { it.second == "no" }.map { valueOf(it.first) }
+            Log.i("G9Remote", "ISO-DUMP A cur=$cur curmenuLen=${cm.length} ids=${ids.size} withVal=${withVal.size} cmdVal=${cmdVals.size}")
+            Log.i("G9Remote", "ISO-DUMP B ids :: " + ids.joinToString(" "))
+            Log.i("G9Remote", "ISO-DUMP C withVal :: " + withVal.joinToString(" ") { "${it.first}=${it.second}" })
+            Log.i("G9Remote", "ISO-DUMP D cmdVal :: " + cmdVals.joinToString(" ") { "${it.first}=${it.second}" })
+            Log.i("G9Remote", "ISO-DUMP E allmenu(${all.size}) :: " + all.joinToString(" "))
+            Log.i("G9Remote", "ISO-DUMP F slice :: " + slice.replace(Regex("\\s+"), " "))
+            Log.i("G9Remote", "ISO-DUMP G enabled(${enabled.size}) :: " +
+                state.filter { it.second == "yes" }.joinToString(" ") { it.first })
+            Log.i("G9Remote", "ISO-DUMP H disabled(${disabled.size}) :: " +
+                state.filter { it.second == "no" }.joinToString(" ") { it.first })
+            log("采集完成：curmenu 子项 ${ids.size} 个（带 value ${withVal.size}），完整结果在 logcat 的 ISO-DUMP 行")
+            showFlash("采集完成：logcat ISO-DUMP", false)
+            probeRunning = false
+        }
+    }
+
+    /**
+     * **ISO 可写档白名单（只读）**：从 `curmenu` 的 sensitivity 子项里挑 `enable="yes"`。
+     *
+     * 2026-12-22 实测（CrystalSky + G9 V3.00）：`curmenu` 的 sensitivity 组**恒为 62 个全集子项**，
+     * 但每个子项带 `enable="yes|no"`，且这个属性**跟着机身「ISO 增量」变**：
+     *   · 1/3EV → enable=yes 共 32 个（含 4000 / 5000 / 1250 这些 1/3 档）
+     *   · 1EV   → enable=yes 只剩 13 个（auto、L50、L100、200、400、800、1600、3200、6400、12500、12800、25000、25600）
+     * 所以运行期不需要写死两张步进表、更不需要试写，直接读这个属性即可。
+     * 读不出来（老固件/断连）就返回空表，调用方退回 allmenu 全集 + err_reject 黑名单。
+     */
+    private suspend fun isoAllowedList(): List<String> {
+        val cm = runCatching { client.rawCurMenu() }.getOrNull().orEmpty()
+        if (cm.isEmpty()) return emptyList()
+        return Regex("<item id=\"menu_item_id_sensitivity_([^\"]+)\"[^>]*?\\benable=\"yes\"")
+            .findAll(cm)
+            .map { it.groupValues[1].removePrefix("L").removePrefix("H") }
+            .map { ISO_ALIAS[it] ?: it }
+            .distinct()
+            .toList()
+    }
+
+    /**
+     * 同曝光双编码归一：相机把 12500/12800、25000/25600 都标 `enable="yes"`，
+     * 2026-12-22 实测两者都能写、读回各回各的原样（不是被吸附），说明是同曝光的两套编码。
+     * 机身菜单只显示 12800 / 25600 这一套，面板上并排摆两颗同档只会让人点错，统一归到大的那档。
+     */
+    private val ISO_ALIAS = mapOf("12500" to "12800", "25000" to "25600")
+
+    /**
+     * **ISO 白名单逐个写-回读验证（开发期一次，非运行期行为）**。
+     *
+     * 为什么还要验：`enable="yes"` 只是"菜单项可用"，不等于"写进去会被接受"——
+     * 1EV 实测里 `12500` 与 `12800`、`25000` 与 `25600` 同时 yes，`L50` 也冒出来，
+     * 这些到底是真档还是菜单残留，只能靠"写一次看回读"定案。
+     * 每个候选写一次、回读比对，ACCEPT/REJECT 打进 logcat 的 `ISO-VERIFY` 行，最后把原值写回。
+     */
+    private fun verifyIsoWrites() {
+        if (probeRunning) {
+            showFlash("还有探底在跑，等它跑完", true)
+            return
+        }
+        if (screen.phase != Phase.READY) {
+            showFlash("先连上相机再验证", true)
+            return
+        }
+        probeRunning = true
+        scope.launch {
+            val orig = attrField(
+                runCatching { client.getSetting("iso") }.getOrNull().orEmpty(), "iso", "value"
+            )
+            val cands = isoAllowedList()
+            if (cands.isEmpty()) {
+                showFlash("读不到 ISO 可选档（curmenu 无 sensitivity 段）", true)
+                probeRunning = false
+                return@launch
+            }
+            showFlash("验证 ${cands.size} 档，会短暂改 ISO…", false)
+            val ok = mutableListOf<String>()
+            val bad = mutableListOf<String>()
+            for (v in cands) {
+                val set = runCatching { client.setSetting("iso", v) }.getOrNull().orEmpty()
+                val got = attrField(
+                    runCatching { client.getSetting("iso") }.getOrNull().orEmpty(), "iso", "value"
+                )
+                val rejected = set.contains("err_reject") || set.contains("err_unsupported")
+                val accept = !rejected && got == v
+                if (accept) ok += v else bad += v
+                Log.i(
+                    "G9Remote",
+                    "ISO-VERIFY $v set=${set.replace(Regex("\\s+"), " ").take(70)} read=$got " +
+                        if (accept) "ACCEPT" else "REJECT"
+                )
+            }
+            if (orig.isNotEmpty()) runCatching { client.setSetting("iso", orig) }
+            Log.i("G9Remote", "ISO-VERIFY OK(${ok.size}) :: " + ok.joinToString(" "))
+            Log.i("G9Remote", "ISO-VERIFY BAD(${bad.size}) :: " + bad.joinToString(" "))
+            log("ISO 验证：可写 ${ok.size} 档／拒写 ${bad.size} 档（原值 $orig 已写回）")
+            showFlash("ISO 验证完成：可写 ${ok.size}，拒写 ${bad.size}，明细看 logcat", false)
+            probeRunning = false
+            maybeRebuildGear()
+        }
+    }
 
     private fun probeGearTypes() {
         if (probeRunning) {

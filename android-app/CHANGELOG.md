@@ -1,3 +1,42 @@
+## v1.18.4（2026-12-22）—— ISO 行只列这台真能写的档：改成读相机自报的 enable 白名单（零探测）
+
+- **问题**：v1.18.3 把 ISO 行退回 `allmenu` 全集后，1EV 机身下面板又摆出 4000 / 5000 / 1250 这些点不动的档。
+- **关键发现（真机采集两遍，见 v1.18.3 段）**：`getinfo&type=curmenu` 的 sensitivity 组**恒为 62 个子项（全集）**，
+  但每个子项带 `enable="yes|no"`，且**这个属性跟着机身「ISO 增量」变**：
+  - 1/3EV：`enable=yes` 32 个（含 4000 / 5000 / 1250 / 10000 这些 1/3 档）
+  - 1EV：`enable=yes` 只剩 13 个（auto / L50 / L100 / 200 / 400 / 800 / 1600 / 3200 / 6400 / 12500 / 12800 / 25000 / 25600）
+  → 运行期不需要写死两张步进表，更不需要试写，**读一次属性即可**。
+- **改法**：
+  1. 新增 `isoAllowedList()`：读 `curmenu`，取 `menu_item_id_sensitivity_*` 里 `enable="yes"` 的子项，
+     去掉 `L`/`H` 前缀后就是可直接回写的值。纯只读，一次网络往返。
+  2. `gearOptions("iso")` 改为优先用这张白名单；读不到（老固件 / 断连）才退回 `allmenu` 全集，
+     由既有的 `err_reject` 黑名单兜底。台账里的旧档也按白名单过一遍，不再把失效档带回来。
+  3. `ISO_ALIAS`：相机把 `12500/12800`、`25000/25600` 都标 `enable=yes`，实测两者都能写、
+     读回各回各的原样（不是被吸附），属同曝光双编码；面板上并排两颗只会让人点错，统一归到大的那档。
+  4. 长按档位状态行的动作从"只读采集"换成 `verifyIsoWrites()`：把白名单里每档写一次、回读比对，
+     `ISO-VERIFY … ACCEPT/REJECT` 打进 logcat，最后把原值写回。排障用，不是日常动作。
+     （只读打印的 `captureIsoTable()` 保留在代码里，注释说明何时临时改调用。）
+- **真机验证（CrystalSky + G9 V3.00）**：
+  - 1EV：13 档全 ACCEPT、0 REJECT；面板 ISO 行 = `AUTO 50 100 200 400 800 1600 3200 6400 12800 25600`，4000/5000/1250 消失。
+  - 1/3EV：29 档全 ACCEPT、0 REJECT（含 4000 / 5000 / 1250 / 10000）；面板 ISO 行从 `AUTO 50 64 80 100 125 160 200 250 320 400 500 640 …` 递升。
+- **改动文件**：`MainActivity.kt`（`isoAllowedList` / `ISO_ALIAS` / `verifyIsoWrites` / `gearOptions("iso")` / 长按改绑 / 版本 1.18.4）。
+  `G9Client.kt` 的 `rawCurMenu()` 沿用 v1.18.3。
+
+## v1.18.3（2026-12-22）—— 撤掉"打开面板就试写 ISO"的探测，改成一次性只读采集
+
+- **背景（用户原话）**：「为什么还要用户在用的时候打开新 App 还要重新测一次，那我之前测的那一次是为了什么？」
+  v1.18.2 的 `ensureIsoStep()` 会在面板展开时试写 `iso=250` 反推步进，**会动用户曝光**，
+  且把"某一台机身某一次设置"的结果当持久结论 —— 设计缺陷，整段删除。
+- **改法**：
+  1. 删除 `ensureIsoStep()` 及其调用、`filterIsoByStep()`、`ISO_ALWAYS` / `ISO_STEP_1EV` 两张常量表、
+     `GearStore.isoStep()/setIsoStep()/KEY_ISO_STEP`。
+  2. 新增 `G9Client.rawCurMenu()`（`getinfo&type=curmenu`，不做解析，采集用）。
+  3. 新增 `MainActivity.captureIsoTable()`：长按档位状态行触发，读当前 iso、`curmenu`、`allmenu` 的 iso 列表，
+     把计数 / 子项 id / 带 value 的 / 带 cmd_value 的 / allmenu 27 档 / sensitivity 段原文全部打 `ISO-DUMP A~F` 行。
+- **教训**：验协议一律走 App 自身 + logcat，**不要直连 cam.cgi 做写探测** —— 会把相机会话打成
+  `ok_under_research` / `err_unsuitable_app`，必须把相机 Wi-Fi 关一次再开才恢复。
+  另外：在机身上进菜单改设置（如 ISO 增量）后相机可能停在菜单态，同样会握手失败，需退回拍摄画面或关开 Wi-Fi。
+
 ## v1.18.2（2026-12-22）—— 只列这台真能写的档：ISO 按步进过滤 + 拒写即删
 
 - **问题（用户原话）**：「一直都没有4000的吧」「别把没有的档位放进去就可以」。

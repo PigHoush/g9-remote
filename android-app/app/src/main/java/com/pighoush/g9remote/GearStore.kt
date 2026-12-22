@@ -59,16 +59,6 @@ class GearStore(context: Context) {
 
     fun clearBlocked(type: String) = sp.edit().remove(badKey(type)).apply()
 
-    // ------------------------------------------------------------ ISO 步进
-    //
-    // 协议里没有"ISO 增量（1/3EV / 1EV）"这个可读项（allmenu 的 37 个 cmd_type 里没有），
-    // 所以只能拿一次试写反推：写 250（1EV 档下不存在的值），能被收下就是 1/3 步进。
-    // 结论持久化，一台机器只测一次。
-
-    fun isoStep(): String? = sp.getString(KEY_ISO_STEP, null)
-
-    fun setIsoStep(step: String) = sp.edit().putString(KEY_ISO_STEP, step).apply()
-
     private fun badKey(type: String) = "$type#bad"
 
     /**
@@ -98,6 +88,5 @@ class GearStore(context: Context) {
 
     private companion object {
         const val SEP = "|"
-        const val KEY_ISO_STEP = "meta#iso_step"
     }
 }

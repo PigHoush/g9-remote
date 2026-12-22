@@ -157,6 +157,9 @@ class G9Client(
         return out.ifEmpty { null }
     }
 
+    /** curmenu 原始 XML（采集用，不做解析）：37 KB 上下，只给诊断入口调 */
+    suspend fun rawCurMenu(): String = get("getinfo&type=curmenu")
+
     /**
      * 写一项设置。**回包只说"收下了"，不代表"改了"**——相机可能吸附或直接拒绝，
      * 所以调用方必须再 [getSetting] 回读，界面只认回读值。

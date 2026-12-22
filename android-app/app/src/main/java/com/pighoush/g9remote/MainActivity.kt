@@ -402,6 +402,7 @@ class MainActivity : Activity() {
         // 切页必须先量一遍新页的当前值，否则新页没有"哪一档现在是选中的"，看着像全空
         gearPageBtn.setOnClickListener {
             gearPage = 1 - gearPage
+            gearCentered.clear()
             scope.launch {
                 runCatching { refreshGearValues() }
                 buildGear()
@@ -1076,6 +1077,15 @@ class MainActivity : Activity() {
     /** 0 = 常用页，1 = 更多页。不做纵向滚动：横滑条和外层竖向滚动会抢手势 */
     private var gearPage = 0
 
+    /** 每行"当前档"在 strip 里的索引（v1.18.1 打开面板时把当前档滚进可视区用） */
+    private val gearCurrentIndex = HashMap<String, Int>()
+
+    /** 本次展开里已经定位过的行；展开面板 / 换页时清空，重新定位一次 */
+    private val gearCentered = HashSet<String>()
+
+    /** 每行想要的横滑位置：-1 = 还没定位过（滚到当前档），>=0 = 回到这个 scrollX */
+    private val gearWantScroll = HashMap<String, Int>()
+
     /**
      * 常用页：拍摄时最常动的四项。
      * **对焦（focusmode）故意不放**：G9 的对焦模式由机身拨杆压着，`setsetting` 回 ok 但回读
@@ -1201,7 +1211,22 @@ class MainActivity : Activity() {
         val learned = gearStore.list(type)
         val ordered = LinkedHashSet<String>()
         when (type) {
-            "iso", "shtrspeed" -> {
+            "iso" -> {
+                // v1.18.1：过去 iso 只认台账，台账是「边用边学」，换台新设备就是零起点 ——
+                // 大疆 CrystalSky 实测 ISO 行只剩 3200 / 6400 两颗，得一个个点过去才补齐。
+                // allmenu 的 iso 段就是相机自己列的档（auto / i_iso / L100 / L125 / L160 / 200…），
+                // 拿它打底、台账补全，新装即全档；顺序也天然是相机的升序，稳定不乱跳。
+                // 代价：allmenu 不反映机身「ISO 增量」设置，写 1250 这类档会被相机就近吸附，
+                // 靠写入后的回读对比如实提示（v1.10.1 起已有）。
+                ordered += menuOrder(type)
+                ordered += learned
+            }
+            "shtrspeed" -> {
+                // v1.18.1：allmenu 里**没有** shtrspeed（2026-12-21 探底：37 个 cmd_type 无此项），
+                // 过去全新设备上快门行只剩"当前值"一颗（CrystalSky 实测 1/125 孤零零一颗）。
+                // 改用 Apex 的标准 1/3 档序列打底（1/8000…60"），台账补全；
+                // 机身不支持的档写入会被就近吸附，靠写-回读对比如实提示，不假装成功。
+                ordered += Apex.shutterRawList()
                 ordered += learned
             }
             "videoquality" -> {
@@ -1244,6 +1269,7 @@ class MainActivity : Activity() {
     /** 展开 ⚙ 时调用：先量当前值，再搭面板 */
     private fun openGear() {
         scope.launch {
+            gearCentered.clear()
             if (screen.phase == Phase.READY) refreshGearValues()
             buildGear()
         }
@@ -1269,6 +1295,7 @@ class MainActivity : Activity() {
         // 重建前记住各行横滑位置：拨盘时这行每秒都在补档，不记位置的话视图会一直跳回最左，看着就是"乱"
         val keepScroll = gearScrollPositions()
         gearRows.removeAllViews()
+        gearCurrentIndex.clear()
         val ready = screen.phase == Phase.READY
         val locked = gearBusy || !ready || recording || screen.cam?.recActive == true
 
@@ -1286,10 +1313,42 @@ class MainActivity : Activity() {
             } else {
                 all
             }
-            addGearRow(gearTitle(type), opts, gearValues[type].orEmpty(), type, locked)
+            addGearRow(gearTitle(type), opts, gearValues[type].orEmpty(), type, locked,
+                opts.indexOfFirst { it.second == gearValues[type].orEmpty() })
         }
-        restoreGearScroll(keepScroll)
+        // 横滑位置：本次展开已经定过位的行 → 回到原处（拨盘时别跳）；
+        // 还没定过的（刚展开 / 刚换页）→ 自动滚到当前档。ISO 27 档、快门 58 档，
+        // 不定位的话一打开看到的是最快档那一头，根本看不出"现在停在哪一档"。
+        // 注意：scrollTo 必须等这一轮 layout 量完（否则宽度还是 0，会被夹回 0），所以统一延后执行。
+        gearWantScroll.clear()
+        for (t in gearTypes()) {
+            val saved = keepScroll[t]
+            gearWantScroll[t] = if (t in gearCentered && saved != null) saved else -1
+        }
+        gearRows.postDelayed({ applyGearScroll() }, 120)
         renderGearChrome()
+    }
+
+    /** 按 [gearWantScroll] 摆放每行横滑位置；-1 = 还没定位过，滚到当前档 */
+    private fun applyGearScroll() {
+        for (i in 0 until gearRows.childCount) {
+            val rowG = gearRows.getChildAt(i) as? ViewGroup ?: continue
+            for (j in 0 until rowG.childCount) {
+                val hsv = rowG.getChildAt(j) as? HorizontalScrollView ?: continue
+                val t = hsv.tag as? String ?: continue
+                val want = gearWantScroll[t] ?: continue
+                if (want >= 0) {
+                    hsv.scrollTo(want, 0)
+                    continue
+                }
+                val idx = gearCurrentIndex[t] ?: continue
+                if (idx < 0) continue
+                val strip = hsv.getChildAt(0) as? ViewGroup ?: continue
+                val chip = strip.getChildAt(idx) ?: continue
+                hsv.scrollTo(maxOf(0, chip.left - dp(24)), 0)
+                gearCentered += t
+            }
+        }
     }
 
     /** 状态行 + 分页按钮：每次重建都跟着刷新，因为面板高度变了 */
@@ -1328,24 +1387,13 @@ class MainActivity : Activity() {
         return out
     }
 
-    private fun restoreGearScroll(saved: Map<String, Int>) {
-        if (saved.isEmpty()) return
-        for (i in 0 until gearRows.childCount) {
-            val row = gearRows.getChildAt(i) as? ViewGroup ?: continue
-            for (j in 0 until row.childCount) {
-                val hsv = row.getChildAt(j) as? HorizontalScrollView ?: continue
-                val t = hsv.tag as? String ?: continue
-                saved[t]?.let { hsv.scrollTo(it, 0) }
-            }
-        }
-    }
-
     private fun addGearRow(
         title: String,
         options: List<Pair<String, String>>,
         currentWrite: String,
         cmdType: String,
-        locked: Boolean
+        locked: Boolean,
+        currentIndex: Int
     ) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1411,6 +1459,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         gearRows.addView(row)
+        gearCurrentIndex[cmdType] = currentIndex
     }
 
     private fun isoLabel(v: String): String = when (v) {

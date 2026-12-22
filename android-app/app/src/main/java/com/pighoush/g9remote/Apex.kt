@@ -78,6 +78,21 @@ object Apex {
         else "f/" + String.format(Locale.US, "%.0f", snapped)
     }
 
+    /**
+     * 标准快门档位的**相机编码**列表（`1792/256` 这种），顺序与 [SHUTTER_STOPS] 一致（快→慢）。
+     *
+     * v1.18.1 新增，给 ⚙ 面板的快门行打底用：allmenu 里没有 `shtrspeed` 这个 cmd_type
+     * （2026-12-21 探底实测），全新设备台账是空的，快门行就只剩"当前值"一颗。
+     * 这里按 APEX 反向生成候选档，**不是替相机宣布能力**：写入后仍以回读为准，
+     * 机身不支持的档会被相机就近吸附，界面显示真值（v1.10.1 起的写-回读对比）。
+     */
+    fun shutterRawList(): List<String> = SHUTTER_STOPS.indices.map { idx ->
+        val n = Math.round((TV_TOP - idx / 3.0) * 256).toInt()
+        // 1 秒以上是负数，相机会用 16 位补码报回来（见 signedNum），写的时候照同一套编码
+        val enc = if (n < 0) n + 65536 else n
+        "$enc/256"
+    }
+
     /** 曝光补偿：`-14/3` → `-4.7`，`0` → `0`，`1/3` → `+0.3`。EV，按三分之一档写 */
     fun ev(raw: String): String {
         val t = raw.trim()

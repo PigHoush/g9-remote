@@ -1,3 +1,25 @@
+## v1.18.0（2026-12-22）—— 支持老设备：minSdk 24 → 22（诺基亚 N1 / 大疆 CrystalSky）
+
+- **动机**：用户原话「我还想支持老设备，比如诺基亚 N1，大疆 CrystalSky」。两台都是 Android 5.1（API 22），
+  而工程原本 `minSdk 24`，**连安装都过不去**（`INSTALL_FAILED_OLDER_SDK`）。
+- **只降 minSdk 到 22，不引 appcompat、不改架构**：清单里 `sdkVersion:'22'`、`targetSdk 33` 不变，
+  Android 14 上的行为一个字节没改（已装机回归：坐标、布局、图传全对）。
+- **逐条把"API 23+ 才有的调用"补成按版本分支**（降 minSdk 后这些都会在 5.1 上抛 `NoSuchMethodError` / `NoClassDefFoundError`）：
+  1. `Context.getColor(id)`（**API 23**）→ 私有 `col(id)`：`>=M` 走 `getColor`，否则 `resources.getColor`。
+     全文件 14 处调用点统一换成 `col(...)`（顶栏颜色、电量红字、卡片 chip、flash 文字、齿轮面板开关态等）。
+  2. `VibrationEffect.createOneShot`（**API 26**）→ 私有 `buzz(ms, amplitude)`：`>=O` 用 VibrationEffect，否则 `vibrate(ms)`。
+     原来是 `runCatching { ... }` 直接吞异常，**在 5.1~7.1 上等于完全不震**，不是崩，是没反馈。
+     4 处调用（锁焦成功、锁上、短按拒绝、长按解锁）统一走 `buzz`。
+  3. 振动器获取本来就分了 `VibratorManager`（API 31）/ `VIBRATOR_SERVICE`（老口）两路，未动。
+  4. 全屏/挖孔/沉浸式原本就有 `>=R` / `>=P` 分支与 `systemUiVisibility` 兜底，未动。
+- **布局里 API 26 才认的简写全换成标准属性**（老设备上那些属性会被**静默忽略**，不崩但内边距丢失、观感变形）：
+  `paddingHorizontal` → `paddingStart` + `paddingEnd`、`paddingVertical` → `paddingTop` + `paddingBottom`、
+  `layout_marginHorizontal` → `layout_marginStart` + `layout_marginEnd`（`activity_main.xml` / `activity_gallery.xml` 共 30 处）。
+- **APK 里没有 native 库**，所以诺基亚 N1 的 x86（Atom Z3580）与 CrystalSky 的 ARM 都装得上，不需要拆 ABI。
+- **未验证（重要）**：本机只有一台 Android 14 小米真机，**N1 与 CrystalSky 都没有实机跑过**。
+  能确定的是"装得上、不会因缺 API 直接崩"；不能确定的是：UDP 图传在 Atom Z3580 / CrystalSky 上的解码帧率、
+  5.1 老系统的手势与挖孔表现、以及 CrystalSky 是否把这套 DLNA/50001 端口放行。这三项要实机点一遍才算数。
+
 ## v1.17.0（2026-12-22）—— 锁屏键：点一下当单监视器，长按 0.8s 解锁
 
 - **由来**：用户原话「多加一个按钮就是锁定屏幕，长按按钮才解锁，作为单监视器使用，不怕误触」。

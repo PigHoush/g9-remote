@@ -12,7 +12,8 @@
     android:layout_height="match_parent"
     android:background="@color/bg"
     android:orientation="vertical"
-    android:paddingHorizontal="14dp"
+    android:paddingStart="14dp"
+    android:paddingEnd="14dp"
     android:paddingTop="10dp"
     android:paddingBottom="10dp">
 
@@ -28,7 +29,8 @@
             android:layout_height="36dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
-            android:paddingHorizontal="16dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
             android:text="返回监看"
             android:textColor="@color/text_primary"
             android:textSize="12sp" />
@@ -60,7 +62,8 @@
             android:layout_marginStart="10dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
-            android:paddingHorizontal="14dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
             android:text="8 列"
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
@@ -71,7 +74,8 @@
             android:layout_height="34dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
-            android:paddingHorizontal="14dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
             android:text="全部下载"
             android:textColor="@color/text_primary"
             android:textSize="12sp" />
@@ -83,7 +87,8 @@
             android:layout_marginStart="8dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
-            android:paddingHorizontal="14dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
             android:text="取消"
             android:textColor="@color/warn"
             android:textSize="12sp"
@@ -96,7 +101,8 @@
             android:layout_marginStart="8dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
-            android:paddingHorizontal="14dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
             android:text="刷新"
             android:textColor="@color/text_primary"
             android:textSize="12sp" />
@@ -130,8 +136,10 @@
         android:background="@drawable/bg_dock"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
-        android:paddingVertical="8dp">
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp">
 
         <TextView
             android:id="@+id/galleryStatus"
@@ -148,7 +156,8 @@
             android:layout_height="38dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
-            android:paddingHorizontal="20dp"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
             android:text="下载所选"
             android:textColor="@color/text_primary"
             android:textSize="12sp"

@@ -363,7 +363,7 @@ class MainActivity : Activity() {
                         v.animate().translationX(d).setDuration(55).withEndAction {
                             v.animate().translationX(0f).setDuration(55).start()
                         }.start()
-                        runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(10, 60)) }
+                        buzz(10L, 60)
                     }
                     true
                 }
@@ -539,12 +539,12 @@ class MainActivity : Activity() {
             closePanels()
             hideFocusReticle()
             if (chromeOn) toggleChrome()   // 顶栏 + 右侧列一起收走
-            runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(16, 90)) }
+            buzz(16L, 90)
             log("锁屏：已锁定（长按右下角锁图标 ${LOCK_HOLD_MS}ms 解锁）")
         } else {
             unlockedAt = SystemClock.uptimeMillis()
             if (!chromeOn) toggleChrome()
-            runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(16, 90)) }
+            buzz(16L, 90)
             log("锁屏：已解锁")
         }
     }
@@ -575,7 +575,7 @@ class MainActivity : Activity() {
             Phase.SHOOTING -> R.color.accent to "拍摄中"
             Phase.TRANSFERRING -> R.color.warn to "传输中"
         }
-        linkDot.setTextColor(getColor(dotColor))
+        linkDot.setTextColor(col(dotColor))
         linkText.text = linkLabel
 
         // 顶栏那格「档位」= P/A/S/M。相机不给读（recmode 只写不读），只能从行为推断：
@@ -593,7 +593,7 @@ class MainActivity : Activity() {
 
         val lowBatt = cam != null && cam.batt.substringBefore('/').toIntOrNull() == 0
         battValue.text = cam?.batt?.ifEmpty { "—" } ?: "—"
-        battValue.setTextColor(getColor(if (lowBatt) R.color.warn else R.color.text_primary))
+        battValue.setTextColor(col(if (lowBatt) R.color.warn else R.color.text_primary))
 
         // 剩余：原来靠 cammode 判断"该报张数还是该报时长"，但 cammode 在这台机身上恒为 rec，
         // 于是永远显示视频时长、拍照时看不到张数。两个都报，不猜模式。
@@ -611,23 +611,23 @@ class MainActivity : Activity() {
         when {
             cam == null -> {
                 cardChip.text = "SD —"
-                cardChip.setTextColor(getColor(R.color.text_tertiary))
+                cardChip.setTextColor(col(R.color.text_tertiary))
             }
             cam.writing -> {
                 cardChip.text = "写卡中"
-                cardChip.setTextColor(getColor(R.color.warn))
+                cardChip.setTextColor(col(R.color.warn))
             }
             cam.sd == "write_enable" -> {
                 cardChip.text = "SD 可写"
-                cardChip.setTextColor(getColor(R.color.accent))
+                cardChip.setTextColor(col(R.color.accent))
             }
             cam.sd.isEmpty() -> {
                 cardChip.text = "SD —"
-                cardChip.setTextColor(getColor(R.color.text_tertiary))
+                cardChip.setTextColor(col(R.color.text_tertiary))
             }
             else -> {
                 cardChip.text = "SD ${cam.sd}"
-                cardChip.setTextColor(getColor(R.color.warn))
+                cardChip.setTextColor(col(R.color.warn))
             }
         }
 
@@ -675,7 +675,7 @@ class MainActivity : Activity() {
     private fun showFlash(text: String, error: Boolean) {
         flashJob?.cancel()
         flashBar.text = text
-        flashBar.setTextColor(getColor(if (error) R.color.warn else R.color.text_primary))
+        flashBar.setTextColor(col(if (error) R.color.warn else R.color.text_primary))
         // ⚙ 面板展开时把回执压到屏幕最下沿：原来那位置会正好盖住白平衡那行 chip
         flashBar.translationY = if (moreOpen) dp(132).toFloat() else 0f
         flashBar.visibility = View.VISIBLE
@@ -947,7 +947,7 @@ class MainActivity : Activity() {
         }
         modeGuessValue.text = shown.ifEmpty { "—" }
         modeGuessValue.setTextColor(
-            getColor(if (shown.isEmpty()) R.color.text_tertiary else R.color.text_primary)
+            col(if (shown.isEmpty()) R.color.text_tertiary else R.color.text_primary)
         )
     }
 
@@ -1360,7 +1360,7 @@ class MainActivity : Activity() {
         }
         row.addView(TextView(this).apply {
             text = title
-            setTextColor(getColor(R.color.text_secondary))
+            setTextColor(col(R.color.text_secondary))
             textSize = 12f
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(dp(58), dp(30))
@@ -1372,7 +1372,7 @@ class MainActivity : Activity() {
                     // 不拿编出来的表凑数：没学到就说没学到，并告诉人怎么让它学
                     else -> "还没学到——拨一下机身拨盘，读到的每一档都会记下来"
                 }
-                setTextColor(getColor(R.color.text_tertiary))
+                setTextColor(col(R.color.text_tertiary))
                 textSize = 12f
             })
             gearRows.addView(row)
@@ -1387,7 +1387,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 setPadding(dp(10), dp(6), dp(10), dp(6))
                 minHeight = dp(30)
-                setTextColor(getColor(if (on) R.color.accent else R.color.text_primary))
+                setTextColor(col(if (on) R.color.accent else R.color.text_primary))
                 setBackgroundResource(if (on) R.drawable.bg_chip_on else R.drawable.bg_chip)
                 alpha = if (locked && !on) 0.35f else 1f
                 layoutParams = LinearLayout.LayoutParams(
@@ -1713,7 +1713,7 @@ class MainActivity : Activity() {
         focusReticle.scaleX = 1.12f
         focusReticle.scaleY = 1.12f
         focusReticle.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
-        runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(18, 90)) }
+        buzz(18L, 90)
         reticleJob?.cancel()
         reticleJob = scope.launch {
             delay(400)
@@ -2098,6 +2098,20 @@ class MainActivity : Activity() {
         }
     }
 
+    /** API 23 才有 Context.getColor；API 22（诺基亚 N1 / CrystalSky）走 resources.getColor */
+    private fun col(id: Int): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) getColor(id)
+        else @Suppress("DEPRECATION") resources.getColor(id)
+
+    /** 轻震：API 26 才有 VibrationEffect，更老的设备直接 vibrate(ms) 才有震感 */
+    private fun buzz(ms: Long, amplitude: Int) {
+        val v = vibrator ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                v.vibrate(VibrationEffect.createOneShot(ms, amplitude))
+            else @Suppress("DEPRECATION") v.vibrate(ms)
+        }
+    }
     private fun immersive() {
         // 注意：不要用 window.insetsController —— 它内部是 mDecor.getWindowInsetsController()，
         // mDecor 还没建好时会直接 NPE（MIUI/Android 14 上实测必崩）。

@@ -8,11 +8,12 @@ android {
 
     defaultConfig {
         applicationId "com.pighoush.g9remote"
-        minSdk 24
+        // 22 = Android 5.1：诺基亚 N1、大疆 CrystalSky 都是这个版本（原先 24 装不上）
+        minSdk 22
         targetSdk 33
         // 版本纪元：1.x = 现行产品线（协议层保留、应用层重写后的基线）
-        versionCode 49
-        versionName "1.17.0"
+        versionCode 50
+        versionName "1.18.0"
     }
 
     buildTypes {

@@ -170,7 +170,11 @@ class MainActivity : Activity() {
     /** 上一次套用的缩放系数：内容（字号/内边距/描边）只在 k 变了时重建一次 */
     private var lastCornerK = -1f
     /** 右侧整块（参数键 + 三颗圆键 + 锁槽）当前是否应该露出来；null = 还没算过 */
-    private var lastChromeShown: Boolean? = null
+    private var lastKeysShown: Boolean? = null
+    private var lastSlotShown: Boolean? = null
+    /** 上一次布局真正用的缩放系数（可能被屏高压低）与"是否被压低" */
+    private var appliedScale: Float? = null
+    private var appliedLimited = false
     /** 相机是否已就绪（Phase.READY）；参数键/锁槽/三颗键只在就绪后才许出现 */
     private var camReady = false
     /** 五件套一起淡入淡出的时长（ms）——一个常数，三棵子树共用，不许各自写数 */
@@ -473,8 +477,9 @@ class MainActivity : Activity() {
                 if (!fromUser) return
                 val k = progressToScale(p)
                 prefs.edit().putFloat("ui_scale", k).apply()
-                scaleValue.text = "×" + String.format(Locale.US, "%.2f", k)
                 alignCornerButtons()
+                // 尺寸这一轮可能只是排了队，等下一轮 layout 算完再按"实际生效值"回写文案
+                scaleValue.post { syncScaleUi() }
             }
 
             override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -709,8 +714,11 @@ class MainActivity : Activity() {
         val BASE_STACK_DP = 358f
         var k = effectiveScale()
         val kFit = (band / density) / BASE_STACK_DP       // 刚好放得下的系数
-        if (k > kFit) k = kFit
+        val limited = k > kFit
+        if (limited) k = kFit
         k = k.coerceIn(MIN_SCALE, MAX_SCALE)
+        appliedScale = k
+        appliedLimited = limited
 
         fun pxOf(baseDp: Float): Int = (baseDp * k * density).roundToInt()
 
@@ -871,10 +879,14 @@ class MainActivity : Activity() {
 
     /** 把滑条与数值文案同步到当前生效值（自动档也把滑块摆到"自动算出来的那一段"） */
     private fun syncScaleUi() {
-        val k = effectiveScale()
-        scaleSeek.progress = scaleToProgress(k)
-        scaleValue.text = "×" + String.format(Locale.US, "%.2f", k) +
-            if (scaleFromUser()) "" else " · 自动"
+        val want = effectiveScale()
+        // 屏高不够时 alignCornerButtons 会把 k 压下去，面板必须显示**实际**用的那个系数，
+        // 否则用户看到 ×1.00 而按钮其实是 ×0.86（v1.18.12 实测踩到）。
+        val real = appliedScale ?: want
+        scaleSeek.progress = scaleToProgress(want)
+        scaleValue.text = "×" + String.format(Locale.US, "%.2f", real) +
+            (if (scaleFromUser()) "" else " · 自动") +
+            (if (appliedLimited) " · 屏高限制" else "")
         settingsVer.text = "v" + BuildConfig.VERSION_NAME
     }
 
@@ -893,21 +905,28 @@ class MainActivity : Activity() {
      * 三者在同一帧里一起 alpha 0→1 / 1→0，谁都不许单独动。
      */
     private fun syncRightChrome(force: Boolean = false, dur: Long = CHROME_FADE_MS) {
-        val show = camReady && chromeOn && !screenLocked
-        if (!force && lastChromeShown == show) return
-        lastChromeShown = show
-        for (v in arrayOf<View>(moreBtnView, actionColumn, lockTrack)) {
+        // v1.18.12：锁定态必须例外——槽是解锁的唯一入口，锁上以后把它一起淡掉等于把用户锁死
+        //（实测：锁定后屏幕上看不到槽，只能摸黑往右下角滑）。所以锁定时只留槽，其余照旧一起隐。
+        val showKeys = camReady && chromeOn && !screenLocked
+        val showSlot = camReady && (screenLocked || chromeOn)
+        if (!force && lastKeysShown == showKeys && lastSlotShown == showSlot) return
+        lastKeysShown = showKeys
+        lastSlotShown = showSlot
+
+        fun apply(v: View, show: Boolean, current: Boolean) {
             v.translationY = 0f          // 位置永远归零：显隐只走 alpha，不跟 slide 抢
             if (show) {
                 v.visibility = View.VISIBLE
                 v.animate().alpha(1f).setDuration(dur).start()
             } else {
-                // 反向再来一次时 lastChromeShown 已经翻回 true，旧的 endAction 自然不会把新状态藏掉
+                // 反向再来一次时缓存值已经翻回 true，旧的 endAction 自然不会把新状态藏掉
                 v.animate().alpha(0f).setDuration(dur).withEndAction {
-                    if (lastChromeShown == false) v.visibility = View.INVISIBLE
+                    if (current == false) v.visibility = View.INVISIBLE
                 }.start()
             }
         }
+        for (v in arrayOf<View>(moreBtnView, actionColumn)) apply(v, showKeys, showKeys)
+        apply(lockTrack, showSlot, showSlot)
     }
 
     /** 相机是否就绪 → 只负责改这个事实，然后交给 [syncRightChrome] 一次算完 */

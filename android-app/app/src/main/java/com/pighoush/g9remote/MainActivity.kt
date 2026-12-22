@@ -150,8 +150,12 @@ class MainActivity : Activity() {
     private lateinit var recTime: TextView
     private lateinit var stage: View
     private lateinit var focusReticle: View
-    private lateinit var lockHint: View
+    private lateinit var lockHint: ImageView
+    private lateinit var lockTrack: View
+    private lateinit var lockTarget: ImageView
     private lateinit var moreBtnView: View
+    /** 滑块在槽里的可走行程（px）：槽高 − 上下内边距 − 滑块高，layout 后算一次 */
+    private var lockTravel = 0f
 
     /** 上一次发 touch 对焦的时间（uptimeMillis）。G9 合完一次 AF 前会拒收新命令，用它做冷却 */
     private var lastFocusAt = 0L
@@ -238,10 +242,12 @@ class MainActivity : Activity() {
         recTime = find(R.id.recTime)
         stage = find(R.id.stage)
         lockHint = find(R.id.lockHint)
+        lockTrack = find(R.id.lockTrack)
+        lockTarget = find(R.id.lockTarget)
         moreBtnView = find(R.id.moreBtn)
-        // v1.18.5：⚙ 与锁键对齐到右侧操作列的同一条中轴、上下各 gap，两键关于列中心对称。
+        // v1.18.5：⚙ 与锁槽对齐到右侧操作列的同一条中轴、上下各 gap，两处关于列中心对称。
         // 用根布局的 layout 变化触发（操作列是 center_vertical，随屏幕高度变；4:3 与手机比例差别很大）。
-        (lockHint.parent as? View)?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        (lockTrack.parent as? View)?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             alignCornerButtons()
         }
         topBar = find(R.id.topBar)
@@ -346,40 +352,47 @@ class MainActivity : Activity() {
         galleryBtn.setOnClickListener { openGallery() }
         noticeOk.setOnClickListener { noticeBar.visibility = View.GONE }
 
-        // 锁屏（v1.17.0 → v1.18.5）：**一颗常驻锁键，锁定 / 解锁都靠"按住往下滑"**。
-        // 原来"点一下锁上、长按 0.8s 解锁"改了：长按在 4:3 屏上离边缘近，按着不稳；
-        // 现在往下滑够 SLIDE_TOGGLE_DP 才切换状态（锁定、解锁同一动作），滑不够弹回原位只轻震一下。
-        // 位置由 alignCornerButtons() 对齐到操作列中轴、相册键下方 gap。
-        lockHint.setOnTouchListener { v, e ->
+        // 锁屏（v1.17.0 → v1.18.6）：**一条常驻的竖向滑槽，滑块从槽顶滑到槽底才切换**。
+        // 槽底那颗图标就是"滑过去会变成什么"：未锁时是锁图标（滑下去=锁上），已锁时是解锁图标（滑下去=解开）。
+        // 触摸监听挂在整条槽上（不只是滑块那颗圆），监看屏上手粗也压得住；滑块跟手走，不跟手就没法判断滑了多远。
+        lockTrack.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     lockDownY = e.rawY
                     lockDragging = true
-                    v.animate().scaleX(1.08f).scaleY(1.08f).setDuration(110).start()
+                    lockHint.animate().scaleX(1.08f).scaleY(1.08f).setDuration(110).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (lockDragging) {
-                        val dy = (e.rawY - lockDownY).coerceAtLeast(0f)
-                        v.translationY = lockBaseTy + dy.coerceAtMost(dp(SLIDE_HINT_DP).toFloat())
+                        val dy = (e.rawY - lockDownY).coerceIn(0f, lockTravel)
+                        lockHint.translationY = dy
+                        // 越靠近槽底，目标图标越亮：让人知道"再滑一点就成了"
+                        lockTarget.alpha = 0.3f + 0.7f * (if (lockTravel > 0f) dy / lockTravel else 0f)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val dy = if (lockDragging) e.rawY - lockDownY else 0f
-                    val fired = lockDragging && e.actionMasked == MotionEvent.ACTION_UP && dy >= dp(SLIDE_TOGGLE_DP)
+                    val fired = lockDragging && e.actionMasked == MotionEvent.ACTION_UP &&
+                        dy >= dp(SLIDE_TOGGLE_DP) && lockTravel > 0f
                     lockDragging = false
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
+                    lockHint.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
+                    lockTarget.animate().alpha(0.3f).setDuration(160).start()
                     if (fired) {
-                        log(if (screenLocked) "锁屏：向下滑动 → 解锁" else "锁屏：向下滑动 → 锁定")
-                        setLocked(!screenLocked)
+                        log(if (screenLocked) "锁屏：滑块到底 → 解锁" else "锁屏：滑块到底 → 锁定")
+                        // 先让它滑到底（视觉上"划到底才生效"），再复原并换图标
+                        lockHint.animate().translationY(lockTravel).setDuration(110).withEndAction {
+                            setLocked(!screenLocked)
+                            lockHint.translationY = 0f
+                        }.start()
                     } else {
                         if (e.actionMasked == MotionEvent.ACTION_UP) {
                             buzz(10L, 60)
-                            if (!screenLocked) showFlash("按住锁图标往下滑：锁定", false)
+                            if (!screenLocked) showFlash("按住锁块往下滑到底：锁定", false)
                         }
+                        lockHint.animate().translationY(0f).setDuration(160).start()
                     }
-                    v.animate().translationY(lockBaseTy).setDuration(150).start()
                     true
                 }
                 else -> false
@@ -544,20 +557,22 @@ class MainActivity : Activity() {
     private fun setLocked(on: Boolean) {
         if (screenLocked == on) return
         screenLocked = on
-        // 这颗键常驻，永远可点：锁定时实一点（1.0），平时半透明（0.75）不抢画面
-        lockHint.animate().alpha(if (on) 1f else 0.75f).setDuration(180).start()
+        // 槽底那颗图标 = "滑下去会变成的状态"；滑块自己 = "现在是什么状态"
+        lockTarget.setImageResource(if (on) R.drawable.ic_unlock else R.drawable.ic_lock)
+        lockHint.setImageResource(if (on) R.drawable.ic_lock else R.drawable.ic_unlock)
+        lockTarget.alpha = 0.3f
+        // 这颗槽常驻，永远可拖：锁定时滑块实一点（1.0），平时 0.85 不抢画面
+        lockHint.animate().alpha(if (on) 1f else 0.85f).setDuration(180).start()
         lockHint.scaleX = 1f
         lockHint.scaleY = 1f
-        // 位移要回到"对齐基线"，不能归零 —— 否则解锁后锁键会跳回屏幕最角落
-        lockHint.translationX = lockBaseTx
-        lockHint.translationY = lockBaseTy
+        lockHint.translationY = 0f   // 滑块永远回槽顶（槽本身的位置由 alignCornerButtons 管）
         if (on) {
             closePanels()
             hideFocusReticle()
             if (chromeOn) toggleChrome()   // 顶栏 + 右侧列一起收走
             syncMoreBtn()                   // ⚙ 不在顶栏里了，得自己藏
             buzz(16L, 90)
-            log("锁屏：已锁定（按住右下角锁图标往下滑解锁）")
+            log("锁屏：已锁定（按住滑块往下滑到底解锁）")
         } else {
             unlockedAt = SystemClock.uptimeMillis()
             if (!chromeOn) toggleChrome()
@@ -579,11 +594,11 @@ class MainActivity : Activity() {
      * 而且锁定时操作列会 GONE —— 布局参数会失效，translation 却是相对"当前布局位置"的稳定偏移。
      */
     private fun alignCornerButtons() {
-        val root = lockHint.parent as? View ?: return
+        val root = lockTrack.parent as? View ?: return
         val w = root.width
         val h = root.height
         if (w <= 0 || h <= 0) return
-        if (moreBtnView.height == 0) return   // 还没量过，等下一次 layout 回调
+        if (moreBtnView.height == 0 || lockTrack.height == 0) return   // 还没量过，等下一次 layout 回调
         val gap = dp(CORNER_GAP_DP)
         // 操作列几何：三颗 56dp + 两个 gap，垂直居中；列右边缘距屏幕右边 14dp（见布局 actionColumn）
         val colH = dp(56) * 3 + dp(CORNER_GAP_DP) * 2
@@ -592,12 +607,16 @@ class MainActivity : Activity() {
         val colCx = w - dp(14) - dp(56) / 2f
         moreBaseTy = (colTop - gap - moreBtnView.height) - moreBtnView.top
         moreBaseTx = colCx - (moreBtnView.left + moreBtnView.right) / 2f
-        lockBaseTy = (colBottom + gap) - lockHint.top
-        lockBaseTx = colCx - (lockHint.left + lockHint.right) / 2f
+        // 滑槽挂在操作列下面 gap 处（槽顶到相册键下沿的距离 = gap）
+        lockBaseTy = (colBottom + gap) - lockTrack.top
+        lockBaseTx = colCx - (lockTrack.left + lockTrack.right) / 2f
         moreBtnView.translationX = moreBaseTx
         moreBtnView.translationY = moreBaseTy
-        lockHint.translationX = lockBaseTx
-        lockHint.translationY = lockBaseTy
+        lockTrack.translationX = lockBaseTx
+        lockTrack.translationY = lockBaseTy
+        // 滑块在槽里的行程：槽高 − 上下内边距 − 滑块高
+        lockTravel = (lockTrack.height - lockTrack.paddingTop - lockTrack.paddingBottom - lockHint.height)
+            .coerceAtLeast(0).toFloat()
     }
 
     /** ⚙ 现在不在顶栏里，收起界面栏 / 锁定时要自己藏（否则会孤零零留在画面上） */
@@ -2432,12 +2451,11 @@ class MainActivity : Activity() {
         private const val FOCUS_RETRY_MS = 450L
 
         /**
-         * 锁键下拉切换阈值（v1.18.5）。取代原来的"长按 0.8s 解锁"：
+         * 滑槽切换阈值（v1.18.5→v1.18.6）。取代原来的"长按 0.8s 解锁"：
          * 在 4:3 屏上按着不放本来就别扭，改成一划就切换、划不够弹回，误触率更低。
-         * 26dp 约等于一根手指划过一格的行程，SLIDE_HINT_DP 是拖动时的最大视觉位移。
+         * 26dp 比整条行程（42dp）短一点，滑过大半就算数；滑块位置本身跟手，用户看着槽底那颗图标对齐。
          */
         private const val SLIDE_TOGGLE_DP = 26
-        private const val SLIDE_HINT_DP = 34
 
         /** ⚙ / 锁键与右侧操作列之间、以及操作列内部按钮之间的统一间距 */
         private const val CORNER_GAP_DP = 14

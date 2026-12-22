@@ -1,3 +1,27 @@
+## v1.18.6（2026-12-22）—— 锁键变"可见的滑槽"：滑块在槽顶，槽底摆着"滑下去会变成的状态"
+
+- **问题（用户原话）**：「做一个往下滑动的槽，槽的另外一边是锁的logo，这样才有，反之是解开锁的logo」。
+  v1.18.5 的锁键虽然能下滑切换，但**只有一颗圆键、屏幕上看不出"可以往下滑"**，也没提示"滑下去会怎样"。
+- **改法**：
+  1. 布局里新增 `FrameLayout lockTrack`（46dp × 96dp，竖向胶囊 `bg_lock_track`，上下各 8dp 内边距），
+     里面两颗 38dp 图标：**滑块 `lockHint` 在槽顶**（圆形 `bg_lock_hint`）、**目标 `lockTarget` 在槽底**（无圆底、alpha 0.3）。
+  2. **图标语义 = 状态**：滑块画"现在是什么状态"，槽底画"滑到底会变成什么" ——
+     未锁：滑块=解锁图标、槽底=锁图标；已锁：滑块=锁图标、槽底=解锁图标。
+     新增 `ic_unlock.xml`（与 `ic_lock` 同风格 24dp vector，锁梁抬起）。
+  3. `alignCornerButtons()` 改成定位**整条槽**：槽顶落在相册键下沿 `CORNER_GAP_DP`(14dp) 处，中轴沿用操作列中轴；
+     槽内行程在 layout 后算一次 `lockTravel = 槽高 − 上下内边距 − 滑块高`（42dp）。
+  4. 手势：触摸监听挂**整条槽**（不只那颗圆，监看屏上手粗也压得住），滑块 `translationY` 在 0…`lockTravel` 跟手；
+     拖得越近槽底那颗图标越亮（alpha 0.3 → 1.0）当进度提示；`ACTION_UP` 时位移 ≥ `SLIDE_TOGGLE_DP`(26dp)
+     先动画滑到底再 `setLocked(!screenLocked)` 并把滑块复位到槽顶（不回 0 会跳位，这里是槽内 0，安全）。
+     滑不够弹回槽顶 + 轻震，未锁态再补一句"按住锁块往下滑到底：锁定"。
+- **实测（CrystalSky + G9，2048×1536）**：槽落 y≈992~1184（相册键正下方 28px，离屏底还有 350px，不再贴边）；
+  下滑 200px → `锁屏：滑块到底 → 锁定`，界面栏收起、滑块变锁图标、槽底变解锁图标；
+  同位置再下滑 → `→ 解锁`；只滑 44px（< 26dp=52px）**不切换**、弹回槽顶。
+- **改动文件**：`activity_main.xml`（lockHint 换成 lockTrack + lockHint/lockTarget）、
+  `drawable/bg_lock_track.xml`（新增）、`drawable/ic_unlock.xml`（新增）、`MainActivity.kt`
+  （`lockTrack`/`lockTarget`/`lockTravel` 字段、`alignCornerButtons` 改定位槽、手势重写、`setLocked` 换图标、
+  常量 `SLIDE_HINT_DP` 删除、版本 1.18.6）。
+
 ## v1.18.5（2026-12-22）—— 4:3 屏按钮落地：⚙ 与锁键对齐操作列，锁定/解锁改成"往下滑"
 
 - **问题（用户原话）**：「大疆 CrystalSky 按钮跟锁定按钮太靠近边缘，触控不方便」「设置往录制按钮靠近一点，

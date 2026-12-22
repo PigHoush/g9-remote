@@ -633,25 +633,46 @@
         android:padding="10dp"
         android:src="@drawable/ic_sliders" />
 
-    <!-- 锁屏键（v1.17.0）：**常驻一颗，位置永远不动**。
-         位置 = 右侧一列的最下面、**相册键的正下方**，与顶栏右上角那颗 ⚙（菜单/设置）**上下对立**。
-         尺寸与 ⚙ **完全同规格**：38dp / padding 10dp / bg_circle（⚙ 是 38dp、padding 10dp、bg_circle）。
-         ⚙ 实测 [2191,28]-[2296,133]（距顶 28px、距右 44px）；这颗锁 marginBottom 10dp=28px、marginEnd 16dp=44px（与 ⚙ 左右各差 0px），
-         即离屏幕上下两边的距离相同，右边沿用操作列那条 14dp 边线。
-         右侧三键实测：录制 [270,424] / 拍照 [463,617] / 相册 [656,810]。
-         刻意不放进 actionColumn：那样整列会重新居中，把录制/拍照/相册三颗全部顶上去。
-         加/减操作列的按钮或间距时，这里的 marginBottom 要跟着重算。 -->
-    <ImageView
-        android:id="@+id/lockHint"
-        android:layout_width="38dp"
-        android:layout_height="38dp"
+    <!-- 锁屏滑动槽（v1.18.6）：一颗常驻的"槽 + 滑块"。
+         槽是竖向胶囊；**滑块（lockHint）在槽顶端，槽的另一端（lockTarget）摆着"滑下去会变成哪个状态"的图标**：
+           · 未锁 → 滑块 = 解锁图标，槽底 = 锁图标（往下滑就锁上）
+           · 已锁 → 滑块 = 锁图标，  槽底 = 解锁图标（往下滑就解开）
+         尺寸：槽 46dp × 96dp（内含 8dp 内边距），滑块与目标图标都是 38dp，行程 = 96 − 16 − 38 = 42dp。
+         位置由 MainActivity.alignCornerButtons() 对齐到右侧操作列中轴、相册键下方 gap。
+         刻意不放进 actionColumn：那样整列会重新居中，把录制/拍照/相册三颗全部顶上去。 -->
+    <FrameLayout
+        android:id="@+id/lockTrack"
+        android:layout_width="46dp"
+        android:layout_height="96dp"
         android:layout_gravity="end|bottom"
-        android:layout_marginEnd="16dp"
+        android:layout_marginEnd="10dp"
         android:layout_marginBottom="10dp"
-        android:alpha="0.75"
-        android:background="@drawable/bg_lock_hint"
-        android:contentDescription="锁定屏幕（长按解锁）"
-        android:padding="10dp"
-        android:src="@drawable/ic_lock" />
+        android:background="@drawable/bg_lock_track"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp">
+
+        <!-- 槽另一端的目标图标：滑到底会变成它（常态半透明，拖动越近越亮） -->
+        <ImageView
+            android:id="@+id/lockTarget"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_gravity="bottom|center_horizontal"
+            android:alpha="0.3"
+            android:contentDescription="滑动目标状态"
+            android:padding="10dp"
+            android:src="@drawable/ic_lock" />
+
+        <!-- 滑块本体：就是那颗可拖的锁 -->
+        <ImageView
+            android:id="@+id/lockHint"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_gravity="top|center_horizontal"
+            android:alpha="0.85"
+            android:background="@drawable/bg_lock_hint"
+            android:contentDescription="按住往下滑：锁定 / 解锁"
+            android:padding="10dp"
+            android:src="@drawable/ic_unlock" />
+    </FrameLayout>
 
 </FrameLayout>

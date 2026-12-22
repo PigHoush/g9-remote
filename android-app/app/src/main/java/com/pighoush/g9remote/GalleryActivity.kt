@@ -327,11 +327,9 @@ class GalleryActivity : Activity() {
             val vCount = items.count { it.isVideo }
             val pCount = items.size - vCount
             status.text = when {
-                items.isEmpty() && total == 0 -> "卡上这一页没有文件"
-                items.isEmpty() && total > 0 -> "总数 $total 但这一页没解析出条目（目录结构可能不同）"
-                total > items.size ->
-                    "只取最新一页 ${items.size} 个（共 $total，不翻页以免相机撑死）· 图 $pCount / 视频 $vCount"
-                else -> "共 ${items.size} 个 · 图 $pCount / 视频 $vCount · 点格子勾选"
+                items.isEmpty() && total == 0 -> "卡上没有文件"
+                items.isEmpty() -> "没解析出条目（目录结构可能不同）"
+                else -> "图 $pCount / 视频 $vCount"
             }
 
             adapterRef = Adapter()

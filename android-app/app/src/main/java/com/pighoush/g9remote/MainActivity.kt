@@ -8,6 +8,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.media.ExifInterface
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.GestureDetector
 import android.view.Gravity
@@ -129,6 +130,12 @@ class MainActivity : Activity() {
     private lateinit var recTime: TextView
     private lateinit var stage: View
     private lateinit var focusReticle: View
+
+    /** 上一次发 touch 对焦的时间（uptimeMillis）。G9 合完一次 AF 前会拒收新命令，用它做冷却 */
+    private var lastFocusAt = 0L
+
+    /** 当前这一轮"点哪锁哪"的协程。连点时取消上一轮，避免两次锁焦互相踩 */
+    private var focusJob: Job? = null
 
     /** 点画面对焦用命中的协议写法（touch / touchaf），一次装机定案后固化 */
     private val prefs by lazy { getSharedPreferences("g9remote", MODE_PRIVATE) }
@@ -289,6 +296,10 @@ class MainActivity : Activity() {
             if (recording || screen.cam?.recActive == true) stopRecording() else startRecording()
         }
         afBtn.setOnClickListener { oneShotFocus() }
+        afBtn.setOnLongClickListener {
+            unlockFocus()
+            true
+        }
         galleryBtn.setOnClickListener { openGallery() }
         noticeOk.setOnClickListener { noticeBar.visibility = View.GONE }
 
@@ -1509,16 +1520,17 @@ class MainActivity : Activity() {
         }
     }
 
-    /** AF：协议 `camcmd&value=oneshot_af`。和快门分开——对焦是独立的一次动作 */
+    /**
+     * AF 键 = 对画面中心合焦并锁住（v1.13.3）。
+     * 原来发 `camcmd&value=oneshot_af`，G9 对它恒定 err_reject，这个键一直是个空键。
+     */
     private fun oneShotFocus() {
         if (!canOperate()) return
-        scope.launch {
-            val r = runCatching { client.oneShotAf() }.getOrNull().orEmpty().trim()
-            val ok = r.contains("<result>ok</result>")
-            log("对焦 -> ${r.take(50)}")
-            if (ok) update(screen.phase, flash = "对焦已触发")
-            else update(screen.phase, flash = "对焦没有回 ok：${r.take(40)}", flashError = true)
-        }
+        lastFocusAt = SystemClock.uptimeMillis()
+        val bmp = (preview.drawable as? BitmapDrawable)?.bitmap
+        val rect = if (bmp != null) stageRect(bmp.width, bmp.height) else null
+        if (rect != null) showFocusReticle(rect.centerX(), rect.centerY())
+        focusAndLock(500, 500)
     }
 
     // ---------------------------------------------------------------- 点画面对焦（v1.13.0）
@@ -1546,21 +1558,95 @@ class MainActivity : Activity() {
     /** 把屏幕点换算成协议要的 0–1000 归一坐标，然后发对焦 */
     private fun tapFocus(vx: Float, vy: Float, rect: RectF) {
         if (!canOperate()) return
+        // G9 在做一次 AF 的 1~2 秒里会拒收新的 touch（err_reject）。连点时前一下还没合完，
+        // 后面全被拒，看起来就像"点了没用"。所以给一个冷却窗，让手上连点只算第一下。
+        val now = SystemClock.uptimeMillis()
+        if (now - lastFocusAt < FOCUS_COOLDOWN_MS) {
+            log("对焦冷却中（${now - lastFocusAt}ms），忽略这次点击")
+            return
+        }
+        lastFocusAt = now
         val nx = (((vx - rect.left) / rect.width()) * 1000f).roundToInt().coerceIn(0, 1000)
         val ny = (((vy - rect.top) / rect.height()) * 1000f).roundToInt().coerceIn(0, 1000)
         showFocusReticle(vx, vy)
-        scope.launch {
+        focusAndLock(nx, ny)
+    }
+
+    /**
+     * 点哪锁哪（v1.13.3）—— 四步走，顺序不能换：
+     * 1. 先切 MF，把相机自己的自由 AF 停掉（AFS 里它一直在找焦点，那期间 touch 必被 err_reject）；
+     * 2. MF 下发 touch 移框（只移框、不合焦，正好）；
+     * 3. 开 AFS，让相机按刚移好的框合一次焦；
+     * 4. 等 FOCUS_SETTLE_MS 后切回 MF，把焦点冻住。
+     *
+     * 为什么必须第 4 步：AFS 不半按就不锁焦，相机自己的自由 AF 会在 1~2 秒内把焦点收回到
+     * 它认为的主体上（实测：点完 0.6s 近处清晰 → 2.6s 又糊回远处）。协议里没有 halfpress /
+     * af_lock（全部 err_param，oneshot_af 恒 err_reject），**MF 是这台机器唯一能锁住焦点的开关**。
+     * 顺序也是试出来的：直接"AFS → touch → MF"时，第一次点在自由 AF 期间发 touch 连重试都被拒；
+     * 换成"先 MF 停 AF 再 touch"，同一条命令一次就过。
+     */
+    private fun focusAndLock(nx: Int, ny: Int) {
+        if (!canOperate()) return
+        focusJob?.cancel()
+        focusJob = scope.launch {
+            // 1) 先切 MF 把相机自己的自由 AF 停掉。
+            //    AFS 下相机会持续找焦点，这期间发 touch 一律回 err_reject —— 实测这就是"第一次点没反应"的真因
+            //    （AFS 里连点两下都拒；MF 里同一条 touch 一次就过，零失败）。
+            val m1 = runCatching { client.setSetting("focusmode", "mf") }.getOrNull().orEmpty()
+            if (!m1.contains("<result>ok</result>")) log("停 AF 没回 ok：" + oneLine(m1))
+            delay(FOCUS_ARM_MS)
+            // 2) 移框（MF 下只移框，不合焦，正合适）
             val known = prefs.getString("touch_style", "").orEmpty()
-            val (reply, used) = client.touchFocusAt(nx, ny, known)
+            val first = client.touchFocusAt(nx, ny, known)
+            var reply = first.first
+            var used = first.second
+            if (!reply.contains("<result>ok</result>")) {
+                log("对焦第一次被拒（" + oneLine(reply) + "），${FOCUS_RETRY_MS}ms 后重试")
+                delay(FOCUS_RETRY_MS)
+                val second = client.touchFocusAt(nx, ny, known)
+                reply = second.first
+                used = second.second
+            }
             val ok = reply.contains("<result>ok</result>")
             // 回包正文以换行开头，不压空白的话 Logcat 会在这里断行，看着像"没回包"（v1.10.0 踩过）
-            val brief = reply.replace(Regex("\\s+"), " ").trim().take(70)
-            log("对焦 ($nx/$ny) " + if (used.isEmpty()) "两种写法都没回 ok -> $brief" else "用 $used -> $brief")
-            if (ok && used.isNotEmpty() && known.isEmpty()) {
+            val line = oneLine(reply)
+            log("对焦 ($nx/$ny) " + if (used.isEmpty()) "两种写法都没回 ok -> $line" else "用 $used -> $line")
+            if (!ok) {
+                log("对焦被拒：$line")
+                update(screen.phase, flash = "对焦没回 ok", flashError = true)
+                return@launch
+            }
+            if (used.isNotEmpty() && known.isEmpty()) {
                 prefs.edit().putString("touch_style", used).apply()
                 log("对焦写法定为 $used，之后只用这一种")
             }
-            if (!ok) update(screen.phase, flash = "对焦没回 ok：${reply.take(40)}", flashError = true)
+            // 3) 开 AFS 让它按刚移好的框合焦。框已经在位，这一步只需要合，不会再被拒。
+            runCatching { client.setSetting("focusmode", "afs") }
+            // 4) 等它合完再切 MF 冻住。太早切会把合焦过程打断，焦点停在中途更糟。
+            delay(FOCUS_SETTLE_MS)
+            val lr = runCatching { client.setSetting("focusmode", "mf") }.getOrNull().orEmpty()
+            if (lr.contains("<result>ok</result>")) {
+                log("锁焦 ok：MF → touch → AFS 合焦 → MF 冻住")
+                update(screen.phase, flash = "焦点已锁")
+            } else {
+                log("锁焦失败： " + oneLine(lr))
+                update(screen.phase, flash = "锁焦失败 · 长按 AF 解锁", flashError = true)
+            }
+        }
+    }
+
+    /** 把一段 XML 回包压成一行，日志里不换行 */
+    private fun oneLine(s: String) = s.replace(Regex("\\s+"), " ").trim().take(70)
+
+    /** 长按 AF 键：把对焦模式还给相机（AFS），之后是普通自由 AF */
+    private fun unlockFocus() {
+        if (!canOperate()) return
+        focusJob?.cancel()
+        scope.launch {
+            val r = runCatching { client.setSetting("focusmode", "afs") }.getOrNull().orEmpty()
+            val ok = r.contains("<result>ok</result>")
+            log("解锁对焦 -> " + oneLine(r))
+            update(screen.phase, flash = if (ok) "对焦已解锁 · AFS" else "解锁失败", flashError = !ok)
         }
     }
 
@@ -1983,5 +2069,17 @@ class MainActivity : Activity() {
          * 相机只认一个客户端，另开一个 G9Client 重新握手会把当前会话踢掉。
          */
         val client = G9Client()
+
+        /** 一次 AF 大约 1~2s，但只挡"手抖连点"这一层，所以取 500ms */
+        private const val FOCUS_COOLDOWN_MS = 500L
+
+        /** touch 之后等这么久再切 MF 冻焦点。太短会打断合焦过程，焦点停在中途更糟 */
+        private const val FOCUS_SETTLE_MS = 900L
+
+        /** 切回 AFS 之后等这么久再发 touch。切模式不是瞬时的，发早了还是旧模式在收命令 */
+        private const val FOCUS_ARM_MS = 300L
+
+        /** 第一次 touch 被 err_reject 时，隔这么久重试一次 */
+        private const val FOCUS_RETRY_MS = 450L
     }
 }

@@ -23,3 +23,6 @@ _backup/
 
 # 提交信息临时文件（别进仓库）
 .commitmsg.tmp
+
+# 发版临时目录（git worktree / dist 里的 APK）
+_release/

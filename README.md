@@ -1,9 +1,28 @@
 # G9 Remote
 
+[![platform](https://img.shields.io/badge/platform-Android%205.1%2B%20%28API%2022%29-3DDC84.svg)](#)
+[![camera](https://img.shields.io/badge/camera-LUMIX%20DC--G9-000000.svg)](#)
+[![protocol](https://img.shields.io/badge/protocol-cam.cgi%20%2B%20DLNA-6E56CF.svg)](g9-protocol.md)
+[![license](https://img.shields.io/badge/license-MIT-3DA639.svg)](LICENSE)
+
 一个自己写的安卓端 **Panasonic LUMIX DC-G9 远程面板**：手机当监看屏 + 遥控快门 + 卡上文件下载，绕开体验很差的官方 LUMIX Sync / Image App。
 
 > 全部基于对相机自带 `cam.cgi` HTTP 接口与 DLNA 文件服务的实测逆向，**不包含任何厂商 SDK 或反编译代码**。
 > 协议层面的实测结论整理在 [`g9-protocol.md`](g9-protocol.md)。
+
+---
+
+<img src="docs/screenshots/ui-monitor.webp" width="100%">
+
+监看页：顶部一条实时参数（档位 / ISO / 快门 / 光圈 / 电量 / 剩余可拍 ＋ 已录制时长），右侧快门（红圈）＋ 录像 ＋ 卡上文件，左下 AF 独立键；画面是相机经 UDP MJPEG 推过来的实时取景。
+
+<img src="docs/screenshots/ui-recording.webp" width="100%">
+
+录制中：整屏红框 ＋ `REC 00:00:06` 计时，右侧录像键变成停止键。这个状态下按快门照样出片，不用先停止录像、也不用切模式。
+
+<img src="docs/screenshots/ui-album.webp" width="100%">
+
+卡上文件：相册网格，视频自动取首帧，可单选或全选下载到手机（`Pictures/G9Remote` / `Movies/G9Remote`）。
 
 ---
 

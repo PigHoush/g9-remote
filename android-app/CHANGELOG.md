@@ -1,4 +1,119 @@
-## v1.18.20（2026-12-26）—— 未连接也能点开设置（遮罩层级）+ 取景时常亮开关
+## v1.18.31（2026-12-26）—— MF 三颗回到同一列：峰值在上 / AF 居中 / 重设在下
+
+- **动因**：用户定稿口径"我是要 AF 在中间，峰值在上面，重设在下面"，并指出前几版把简单事做复杂了（"我感觉你做事很复杂化"）。
+- **改法（纯布局，零补丁）**：
+  1. `activity_main.xml`：`mfPeakBtn` / `mfAfBtn` / `mfResetBtn` 三颗**重新回到同一个 `mfTools` 竖列**，顺序 峰值 → AF → 重设；AF 上下各一颗 8dp 缝隙。
+  2. 峰值那颗的 `marginTop` 由 8dp 改 0dp —— 保证 AF 上下两侧内容等高（各 22px + 87px），AF 中心正好落在列的几何中心 = 屏中线 = 拍照键中心，不用任何补偿位移。
+  3. `MainActivity.alignCornerButtons()`：删掉 v1.18.28～v1.18.30 期间的 `translationY` 位移补丁，只保留"列右缘 = 拍照键左缘 − 12dp（按 k 每轮重算）"。
+  4. `syncMfTools()`：恢复为只控制父列 `mfTools` 的显隐（三颗都在列内）。
+- **真机实测（Mi 10 Pro + G9 fw3.00，拨杆 MF）**：
+  - 拍照键 `[2164,471][2301,608]` 中心 y=539.5
+  - 峰值 H `[1980,381][2136,468]` → AF `[2005,490][2111,589]`（中心 y=539.5，与拍照键**逐像素同高**）→ 重设 `[1992,611][2124,698]`
+  - 点 AF：`MF 对焦[oneshot_af] -> <result>ok</result>`；点屏：`MF 移框+对焦[touch_trace] (451/648) start/continue/stop -> ok,449,647` + `oneshot_af -> ok`
+- **注**：v1.18.28 / v1.18.29 / v1.18.30 是这套布局的中间试错版本（AF 独立、峰值重设被抬到上方 / 被整体下移），均已被本版取代，不单独记。
+- 版本 `versionCode 81 / versionName 1.18.31`。
+## v1.18.27（2026-12-26）—— MF 列加「重设」键：对焦点复位到画面中心
+
+- **动因**：用户指出官方 Image App 有颗「重设」键，可以把对焦点复位居中，要求照做（"我打开了，你看看"）。
+- **官方实录（logcat 抓官方 App 点该键）**：`camctrl&type=focus&value=wide-normal`，回包 `ok,348,1024`，随后官方自己跟一条 `getstate` 刷界面。
+- **真机核对结论**：单独发 `focus wide-normal` **不会**让画面上的框自己跳回中心（逐帧比过）；它复位的是机身对焦位置。所以 App 侧做成"官方命令 + 补一次 touch_trace 回中"的组合，用户看到的效果才和官方那颗键一致。
+- **改法**：
+  1. `G9Client` 新增 `focusWideNormal()`，注释写清官方 URL 与"它不移动框"这个实测结论。
+  2. `activity_main.xml`：`mfTools` 加第三颗 `mfResetBtn`「重设」，列顺序变为 **AF / 峰值 / 重设**（重设放最下，低频操作不占手）。
+  3. `MainActivity.mfResetFocus()`：`focus wide-normal` → 60ms → `touch_trace start/continue/stop` 到有效区中点 (499/499) → 本地框画回中心、700ms 后淡出 → 回执「对焦点已复位到中心」。
+  4. 判据修正：`camctrl` 类命令回的是纯文本 `ok,x,y`，**不是** XML `<camrply><result>ok</result></camrply>`。第一版拿 XML 判据去匹配，导致明明成功却回执"机身拒绝了这次重设"（v1.18.26 的 bug，v1.18.27 修）。
+- **真机实测（Mi 10 Pro + G9 fw3.00，拨杆 MF）**：先把框点到右上 (1500,300)，再按「重设」→ `MF 重设[focus wide-normal] -> ok,344,1024 / 移框回中(499/499) start -> ok,0,0 / continue -> ok,498,497 / stop -> ok,498,497`，回执「对焦点已复位到中心」，框回画面中心。
+- 版本 `versionCode 77 / versionName 1.18.27`。
+## v1.18.25（2026-12-26）—— MF 档点屏合焦后框也变绿（补上 markFocusLocked）
+
+- **动因**：用户"既然都可以点击屏幕对焦了，这样点击框还是不能绿色"——MF 档点屏已经合焦，但框只有白色，看不出机身到底合没合上。
+- **改法**：`tapFocus()` 的 MF 分支里，`oneshot_af` 回 `<result>ok</result>` 后调 `markFocusLocked()`（与 AF 档同一套确认：绿描边 + 一次轻震 + 缩放回弹 + 停 400ms 再淡出）。合焦被拒时框保持白色并红字回执。
+- **真机实测（Mi 10 Pro + G9 fw3.00，拨杆 MF）**：点前景白盒 → `MF 移框+对焦[touch_trace] (507/703) start -> ok,0,0 / continue -> ok,506,701 / stop -> ok,506,701 / oneshot_af -> ok`，框变绿、白盒合焦、背景虚化、不弹放大、右侧 AF / 峰值两颗保持在位。
+- 版本 `versionCode 75 / versionName 1.18.25`。
+## v1.18.24（2026-12-26）—— 界面栏常驻（点画面/点黑边/双击都不再切栏）、MF 列删掉「收放大」
+
+- **动因**：两条用户口径。①"不要切 UI 显隐，需要的时候我可以滑动锁屏"；②"现在已经解决了点屏幕可以对焦也不会自动放大，收放大的按钮就没必要了"。
+- **改法 1（界面栏常驻）**：
+  1. `handleStageTap()` 点黑边分支里那条 `toggleChrome()` 删掉，改为直接 return（面板开着时仍只关面板）。
+  2. `onDoubleTap()` 不再 `toggleChrome()`，只吞掉事件（避免双击穿透成一次对焦）。
+  3. 界面栏从此只有两条路变：`setLocked(true)` 收、`setLocked(false)` 放——也就是右下角那颗滑槽，用户自己控制。
+- **改法 2（删「收放大」键）**：
+  1. `activity_main.xml` 的 `mfZoomBtn` 整块删除，`mfTools` 现在只剩「AF」「峰值」两颗竖排。
+  2. `MainActivity` 删掉 `mfZoomBtn` 字段、点击绑定、`mfCollapseZoom()` 整个函数。
+  3. `G9Client.mfAssistOff()` 保留（`latchFocus()` 里还用着做保险），只是不再有按钮直接调它。
+  4. 理由：点屏现在只移框 + 单次合焦，机身不再弹 MF 辅助放大窗，这颗键没有用武之地；留着反而让人以为"点屏会放大"。
+- **真机实测（Mi 10 Pro + G9 fw3.00，拨杆 MF）**：
+  1. 首屏：右侧列 AF / 峰值 H 两颗，位置仍贴拍照键左侧、垂直居中，界面栏常驻。
+  2. 点前景白盒：`MF 移框+对焦[touch_trace] (507/703) start -> ok,0,0 / continue -> ok,506,701 / stop -> ok,506,701 / oneshot_af -> ok`，白盒合焦、背景虚、不弹放大、右侧列保持在位。
+  3. 点黑边 (200,540)：界面栏保持显示，未被收走。
+- 版本 `versionCode 74 / versionName 1.18.24`。
+## v1.18.23（2026-12-26）—— MF 档点屏修好：补上官方漏发的 `continue`，并单次合焦
+
+- **动因**：v1.18.22 装机后用户实测"MF 档下现在点屏幕也不放大，相机也没反应"——点屏只有本地白框动、机身完全不理。上一版只发 `touch_trace start → stop`，机身在那个序列下照样回 `ok`，但框不动。
+- **定位方式（不猜协议，用 curl 直连逐条对照）**：手机端 `/system/bin/curl` 打 `cam.cgi`（App 在握会话也不冲突），逐条试：
+  1. 只发 `start` + `stop`：`ok,0,0` / `ok,0,0`，画面毫无变化，**回包里 start 那段一律回显 0,0**——说明坐标根本没送进去。
+  2. 补一条 `continue`：立刻回 `ok,500,500`（**带回了真实坐标**），画面开始响应。
+  3. 结论：`continue` 才是真正把坐标写进机身的那一条，官方拖动流程中间会连发它，我们上一版把它漏了。
+- **对焦有效区实测（G9 fw3.00 / 4:3）**：机身只接受归一 `x,y ∈ [296,703]` 这块区域，越界一律钳住——发 `200` 回 `296`，发 `900` / `999` / `1000` 回 `703`，x 与 y 边界完全一致。所以本地点击要先钳到这里，保证"屏幕上的框"和"机身的框"不分离。
+- **合焦怎么做**：移完框补一条 `camcmd&value=oneshot_af`，机身就按**框的位置**单次合焦，不放大。真机对照：框压前景白盒 → 白盒实、背景虚；框压左上背景 → 背景实、前景虚。全程不弹、不放大，那条 MF 辅助放大窗根本不会被触发。
+- **改法**：
+  1. `MainActivity.tapFocus()` MF 分支重写：算完 `nx/ny` → 钳到 `[MF_AF_MIN, MF_AF_MAX]` → 按钳位后的值画本地框 → `touch_trace start → 40ms → continue → 40ms → stop → 120ms → oneshot_af`，回执「已移框并单次合焦」（失败才报红）。
+  2. 新增常量 `MF_AF_MIN = 296` / `MF_AF_MAX = 703`，注释写清实测依据。
+  3. `G9Client.touchTrace` 注释补上"`continue` 不能省"与有效区钳位，避免以后又有人只发 start+stop。
+  4. AF 档（非 MF）路径完全不动，仍是原 `touch + af_ae_lock` 半按式。
+- **真机实测（Mi 10 Pro + G9 fw3.00，拨杆 MF）**：
+  1. 点画面中心 (451/500)：`MF 移框+对焦[touch_trace] (451/500) start -> ok,0,0 / continue -> ok,449,500 / stop -> ok,449,500 / oneshot_af -> ok`，框落到点按处，回执「已移框并单次合焦」。
+  2. 点前景白盒：`(507/703)`（y 被机身钳到 703 上限）→ `continue -> ok,506,701`，白盒合焦、背景虚化。
+  3. 界面栏展开态点画面 (590/324)：`continue -> ok,588,322`，右侧工具列（收放大 / AF / 峰值 H）保持显示，未被收走。
+- 版本 `versionCode 73 / versionName 1.18.23`。
+## v1.18.22（2026-12-26）—— MF 工具列：收放大 / AF / 峰值三档，命令全部抄官方 logcat
+
+- **动因**：用户指出官方 Image App 在 MF 档有两件我们没做的事——①点屏幕会弹 MF 辅助放大窗，官方另给一颗「退出」键把它收掉；②右侧有一颗 PEAK 键，OFF / L / H 三档循环。要求"还是试试官方是怎么解决的"。
+- **取证方式（唯一可信来源，先看官方发什么）**：`adb logcat` 过滤 `cam.cgi`，只读官方 Image App 1.10.26 自己的请求，不靠 adb curl 探协议：
+  1. MF 档点屏幕：`camctrl&type=touch_trace&value=start|continue|stop&value2=x/y`（x/y 为 0–1000 归一；拖动过程连发 `continue`，抬手 `stop`）。
+  2. 官方点「退出」收放大：`camctrl&type=asst_disp&value=off&value2=mf_asst/0/0`。
+     这条同时解释清 v1.18.21 为什么收不掉放大：当时试的 `camcmd&value=touchaf_magnify_off` 是**另一个菜单体系**的命令名，G9 固件只回 `err_param`，所以一直以为"G9 不支持收放大"。
+  3. 官方 PEAK 键：`setsetting&type=peaking&value=off|low|high`，逐次循环 OFF → L → H → OFF；档位可读回来 `<settingvalue peaking="high">`。
+- **关键认知（本次推翻前一版口径）**：MF 档点屏幕时弹 MF 辅助放大窗是**机身行为**——官方 App 同样弹（重启官方 App 进 MF 直接就是 3.0X 放大态），官方也拦不住，只提供一颗键去收。所以"MF 档点屏幕绝不放大"这个目标本身不成立，正确做法是"允许放大 + 给一颗收放大键"。
+- **改法**：
+  1. `G9Client` 新增 `touchTrace(phase,x,y)`、`mfAssistOff()`、`mfAssistOn(x,y)`、`setPeaking(v)`，注释里固化上面三条官方 URL。
+  2. `MainActivity.tapFocus()`：MF 档改走官方那套——`touch_trace start → 40ms → stop`，**只移框、不驱对焦、不做 af_ae_lock**（档位是物理拨杆定的，锁不住也不该锁）；AF 档保持原半按式 `touch + af_ae_lock` 不变。
+  3. 原「MF 档 AF 键」扩成 **MF 工具列** `mfTools`（`LinearLayout` 竖排、贴拍照键左侧同一条右缘、`rightMargin` 由 `alignCornerButtons()` 按 k 实时重算），三颗：
+     · `收放大` = `asst_disp&value=off&value2=mf_asst/0/0`（`err_reject` 视为"本来就没有放大窗"，给中性回执不报红）
+     · `AF` = `camcmd&value=oneshot_af`（沿用 v1.18.21）
+     · `峰值` = `setsetting&type=peaking&value=…`，键面显示当前档（OFF / L / H）
+  4. 峰值档位持久化到 `prefs: peaking_level`，并在进 MF 时用 `getsetting&type=peaking` 回读校正（官方是点完都跟一条 `getinfo&type=curmenu`，我们走 getsetting，实测可读）。
+  5. 把 `pollFocusMode()` / `latchFocus()` 里两条 `touchaf_magnify_off` 全部换成官方的 `asst_disp off`。
+- **真机实测（Mi 10 Pro + G9 fw3.00，拨杆 MF）**：
+  1. 点画面 (451/500)：`MF 移框[touch_trace] (451/500) start -> ok,0,0 / stop -> ok,0,0`，白色对焦框落在点按处、画面清晰、无放大窗。
+  2. 点「收放大」：`MF 收放大[asst_disp off] -> err_reject,off,0,0,0` → 回执「当前没有放大窗」（无放大窗时的正常回包）。
+  3. 点「峰值」：`峰值[peaking=low] -> ok` → `[peaking=high] -> ok` → 画面出现蓝色峰值描边，键面 `峰值 H`，回执「峰值 HIGH」。
+  4. 点 AF：`MF 对焦[oneshot_af] -> ok`。
+  5. 重启 App 后进 MF：`峰值回读 -> <camrply><result>ok</result><settingvalue peaking="high">`，键面直接显示 `峰值 H`，与实际一致。
+- 版本 `versionCode 72 / versionName 1.18.22`。
+## v1.18.21（2026-12-26）—— MF 档「AF」键：点一次让机身合一次焦（oneshot_af）
+
+- **动因**：用户要的是"机身拨杆在 MF 时，点一下这颗 AF 键 = 半按快门那种对焦"。此前两版都错：先做成官方"MF 放大辅助"（`asst_disp` 让机身画放大窗），用户明确"不用放大"；再改成 `pushaf` 三级兜底，而 G9 fw3.00 在真 MF 档下对 `pushaf` 一律 `err_critical`，按下只剩一条"被拒"回执。用户判定"按钮本来就是错的、点它是放大界面"。
+- **取证方式（关键，别再猜）**：不再拿 adb curl 摸底，直接读**官方 App 自己的 logcat**。官方 Image App 1.10.26（`com.panasonic.avc.cng.imageapp`）连 G9 时，logcat 里每条请求都打在 tag `D/a` 上（`[EXECUTED] a#execute: URL = …`）。在 MF 档点它右下角那颗 `[AF]` 键，只出现**一条**命令：
+  `GET http://192.168.54.1/cam.cgi?mode=camcmd&value=oneshot_af`
+  同状态本机复核：`oneshot_af` → `ok`，`pushaf` → `err_critical`。所以"半按式对焦"在 MF 下走的是 `oneshot_af`，不是 `pushaf`。
+- **改法**：
+  1. `G9Client.oneshotAf()` 新增（`camcmd&value=oneshot_af`）。
+  2. `MainActivity` 新增「MF 档 AF 键」段：`mfAfBtn`（画面左侧中部、`text="AF"`、默认 gone）、`syncMfAfBtn()`（显隐唯一判据 = 已连接 && 界面栏展开 && 未锁屏 && `focusmode=mf`）、`mfFireOnce()`（单击发 `oneshot_af`；`ok` → 回执「机身对焦中」，被拒 → 红字「机身拒绝了这次对焦」，不假装成功）、`pollFocusMode()`（2 秒一次**只读** focusmode，跟得住物理拨杆，不给相机 HTTP 栈添负担）。
+  3. **删干净**：整套 `asst_disp` 放大逻辑（开/关/挪框/倍率/拖动）、`pushaf` 三级兜底、长按诊断 `probeMfAfChain`、以及 XML 里旧的放大键块（含残留的 `content-desc="MF 放大辅助"`）全部移除——不留会放大界面的入口。
+  4. 同版含握手修复：`handshake()` 改 12 次 × 900ms 容忍 `ok_under_research`（原 3 次 × 1.5s 会撞在"相机还没交出会话"上直接判失败，表现就是"未连接"）。
+- **真机实测（Mi 10 Pro + G9 fw3.00，拨杆物理在 MF）**：
+  1. 启动：`会话建立：getstate ok（第 2 次请求）` → `对焦模式 = mf` → `mfAfBtn bounds [33,490][139,589]`（tap 86,539）出现。
+  2. 点一次：日志 `MF 对焦[oneshot_af] -> <camrply><result>ok</result></camrply>`，屏幕底部出「机身对焦中」回执，**没有任何放大窗**。
+  3. 客观量：取景画面中心区梯度方差 59.17 → 61.07（点前/点后），画面有重新合焦的位移。
+- **同版两项界面/交互修正（用户当轮追加）**：
+  1. **AF 键挪到拍照键左侧**：改前在画面左侧中部（`[33,490][139,589]`），右手单手持机时要跨屏去点。现改 `layout_gravity="end|center_vertical"`，由 `alignCornerButtons()` 按 `rightMargin = dp(14) + btnPx + pxOf(12f)` 实时重算，与拍照键同一水平线、间隙 28px≈10dp；实测 bounds `[2032,490][2138,589]`，快门 `[2166,473][2301,608]`，中心 539.5 / 540.5，与屏高中线一致（随缩放系数 k 一起移动，不脱列）。
+  2. **MF 档点屏幕与其它档位一致：完整的"半按快门"式对焦**（用户口径："实在不行就按照非 MF 其他模式下点击了就自动半按快门那种效果"）：删掉 MF 档的早退分支，`tapFocus()` 恢复统一流程——冷却窗 → `focusAndLock()` → `latchFocus()`（`touch` 移框让机身自己合焦 → 850ms → `af_ae_lock=on` 锁 AF+AE），锁不上才回退老四步 `focusAt()`。另在锁焦成功后若处于 MF 档，补发一次 `camcmd&value=touchaf_magnify_off` 尝试收掉机身 MF 辅助放大窗（本机回 `err_param`，即 G9 不认这条命令；实测这一轮也没弹放大）。- **MF 档点按的协议实测（Mi 10 Pro + G9 fw3.00，拨杆 MF，全部当真机跑过）**：
+  1. `camctrl&type=touch&value=x/y&value2=on` → **`ok`**（相机不忙时一次就过；此前几次 `err_reject` 都是紧跟在别的失败命令之后的忙态）
+  2. `camctrl&type=touchaf&value=x/y` → `err_critical`
+  3. `camctrl&type=touchaf_chg_pos&value=x/y` → `err_reject`（官方 `Y0/t.java` 第 181 行：只用于拖动**已激活**的框，单发必拒）
+  4. `camcmd&value=touchaf_magnify_off` → `err_param`（G9 不认这条命令名）
+  结论：MF 档能走 `touch`，所以它和其它档一样做完整半按对焦；"只挪框不合焦"这条通路在 G9 上不存在，别再试。- **真机实测（最终版，2026-12-26 16:21）**：拨杆 MF，点画面 (313/463) → `移框 (313/463) 用 touch -> ok` → `af_ae_lock=on -> ok` → `MF 档锁焦后收放大 -> err_param`；截图画面清晰、重新合焦、**无放大窗**、无残留框。AF 档同流程复测通过（点哪锁哪）。- 版本 `versionCode 71 / versionName 1.18.21`。## v1.18.20（2026-12-26）—— 未连接也能点开设置（遮罩层级）+ 取景时常亮开关
 
 - **动因一（遮罩层级）**：v1.18.19 之前，全屏「未连接」遮罩 `mask` 在 XML 里排在 `settingsPanel` / `gearPanel` **之后**，既吃掉齿轮的点击、又把面板画在自己下面。结果是"没连相机时齿轮点不开 App 设置"，此前还把它误判成 CrystalSky 屏休眠。
 - **改法一**：把 `mask` 整块从 panel 之后剪切到 `stage` 之后、顶栏之前，层级变成 `lockTrack/flashBar > gearPanel/settingsPanel/顶栏 > mask > stage` —— 遮罩只压取景画面，齿轮点得到、面板画在遮罩之上。

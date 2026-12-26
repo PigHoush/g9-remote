@@ -96,30 +96,46 @@ class G9Client(
 
     private fun isOk(xml: String) = xml.contains("<result>ok</result>")
 
+    /**
+     * 原样发一条 `cam.cgi?mode=...`（排障用：让诊断把候选命令逐条打出去看哪条能过）。
+     * 只给长按诊断用，正常业务代码一律走语义化方法，别在业务里散着写裸命令。
+     */
+    suspend fun rawGet(query: String, timeoutMs: Int = 6000): String = get(query, timeoutMs)
+
     // ---------------------------------------------------------------- 会话
 
     /**
      * 两步握手。返回 true 表示 `getstate` 已经 `ok`（会话可用）。
-     * 失败通常是 `err_reject`（没建立）或 `err_others_requesting`（有别的 ID 在请求）。
+     *
+     * 2026-12-26 实测（G9 fw3.00）：相机在"会话刚被别人放下/正准备交给我们"的阶段，
+     * `req_acc` 会在 `ok` 和 `ok_under_research_no_msg` 之间**交替**回；拿到 ok 的那一次
+     * getstate 立刻可用，下一次请求又变 under_research。官方 Image App 的做法（反编译
+     * `P0/a.java` 第 367–387 行）就是：只要是 under_research 就 sleep 1000ms 再请求，
+     * **一直重试到不再是 under_research**，从不当失败。
+     * 我们原来只重试 3 次就报"握手失败"，正好会撞在 under_research 上，界面停在"未连接"。
+     * 所以这里照官方：最多 12 次、每次间隔 900ms，总上限约 11 秒；每次成功拿到 ok 就立刻验 getstate。
      */
     suspend fun handshake(log: (String) -> Unit = {}): Boolean {
-        repeat(3) { i ->
+        repeat(12) { i ->
             val r = get("accctrl&type=req_acc&value=$DEVICE_ID&value2=$DEVICE_NAME")
-            log("accctrl #${i + 1} -> ${r.trim()}")
+            val line = r.trim()
+            val waiting = line.contains("under_research")
+            if (i == 0 || !waiting) log("accctrl #${i + 1} -> $line")
 
-            if (r.trim().startsWith("ok") && !r.contains("under_research")) {
+            if (line.startsWith("ok") && !waiting) {
                 delay(400)
                 val st = get("getstate")
                 if (isOk(st)) {
-                    log("会话建立：getstate ok")
+                    log("会话建立：getstate ok（第 ${i + 1} 次请求）")
                     return true
                 }
                 log("getstate -> ${st.take(60)}")
+            } else if (waiting && i == 11) {
+                log("accctrl：相机一直回 under_research（它在等交还会话），已到重试上限")
             }
-            // 第 1 次回 ok_under_research 是正常现象，等一下重发
-            delay(1500)
+            delay(900)
         }
-        log("握手失败：相机没接受这个客户端 ID")
+        log("握手失败：相机 12 次都没把会话交出来（建议把相机 Wi-Fi 关一下再开）")
         return false
     }
 
@@ -753,6 +769,52 @@ class G9Client(
     suspend fun pushAf(): String = get("camcmd&value=pushaf")
 
     /**
+     * **MF 档下一次对焦**（v1.18.21，官方那颗 AF 键的真身）。
+     *
+     * 取证不是猜的：官方 Image App 1.10.26 连 G9 时，点它右下角 [AF] 键，
+     * logcat（`D/a [EXECUTED] a#execute: URL = …`）里只出现一条
+     * `mode=camcmd&value=oneshot_af`，真机回 ok；同一状态下 pushaf 回 err_critical。
+     */
+    suspend fun oneshotAf(): String = get("camcmd&value=oneshot_af")
+
+    // ---------------------------------------------- 触摸移框 / MF 辅助放大 / 峰值（v1.18.22 官方实录）
+    //
+    // 取证方式：官方 Image App 1.10.26 连 G9，`adb logcat` 过滤 `cam.cgi`，只读官方自己发什么。
+    //   · MF 档点屏幕：`camctrl&type=touch_trace&value=start|continue|stop&value2=x/y`
+    //     （x/y 是 0–1000 归一，先 start、动就 continue、抬手 stop；官方 tap 只发 continue+stop）
+    //     —— 它不是 touch/touchaf：MF 档下这条只移框，驱不驱对焦由机身自己决定。
+    //     ★ v1.18.23 真机实测：**continue 不能省**。只发 start + stop 时机身照样回 ok，但框不动、
+    //       画面毫无反应（用户："不放大，相机也没反应"）；补上 continue 立刻生效。
+    //       另：机身只收 x,y ∈ [296,703] 这块有效区，越界会被钳住（发 200 回 296，发 1000 回 703）。
+    //   · 官方的"退出"键（收 MF 辅助放大）：`camctrl&type=asst_disp&value=off&value2=mf_asst/0/0`
+    //     —— 之前试的 `touchaf_magnify_off` 是另一个菜单体系的名字，G9 回 err_param，别再试。
+    //   · 官方那颗 PEAK 键：`setsetting&type=peaking&value=off|low|high`，逐次循环 OFF→L→H。
+
+    /** 触摸轨迹：phase = start / continue / stop，坐标 0–1000 归一 */
+    suspend fun touchTrace(phase: String, x: Int, y: Int): String =
+        get("camctrl&type=touch_trace&value=$phase&value2=$x/$y")
+
+    /** 收 MF 辅助放大窗（官方"退出"键的原命令）。已退出再发也无副作用 */
+    suspend fun mfAssistOff(): String =
+        get("camctrl&type=asst_disp&value=off&value2=mf_asst/0/0")
+
+    /** 开 MF 辅助放大窗，把放大中心落在 (x,y)（0–1000 归一） */
+    suspend fun mfAssistOn(x: Int, y: Int): String =
+        get("camctrl&type=asst_disp&value=pinp&value2=mf_asst/$x/$y")
+
+    /** 峰值对焦档位：off / low / high */
+    suspend fun setPeaking(value: String): String = setSetting("peaking", value)
+
+    /**
+     * MF「重设」—— 官方 Image App 那颗「重设」键的原命令（2026-12-26 logcat 实录）：
+     *   `camctrl&type=focus&value=wide-normal`，回包形如 `ok,736,1024`。
+     * 官方点完紧跟一条 `getstate` 刷新界面。单独发它不会移动画面上的框，
+     * 所以 App 侧在做完这条之后再补一次 touch_trace 把框移回中心（见 MainActivity.mfResetFocus）。
+     */
+    suspend fun focusWideNormal(): String =
+        get("camctrl&type=focus&value=wide-normal")
+
+    /**
      * AF/AE 锁定开关 —— G9 上这就是"半按快门"那个状态（锁住 AF 与 AE，绿框常亮）。
      *
      * 时机很关键（2026-12-22 真机对照）：`touch` 之后约 850ms、相机 AFF 还在合焦时发 `on` 会回 ok；
@@ -769,6 +831,11 @@ class G9Client(
     /** 释放触摸 AF（离开触摸对焦态）。 */
     suspend fun touchAfRelease(): String = get("camcmd&value=touchafrelease")
 
+    // ---------------------------------------------------------------- MF 辅助对焦（v1.18.21）
+    //
+    // 官方那颗「AF 辅助」按钮的「点一下」= `camcmd&value=pushaf`（反编译取证：
+    // `com.panasonic.avc.cng.view.liveview.g` 的按钮回调 b() → `Y0\t.java` 的 K()）。
+    // 放大窗那条 `asst_disp` 通道本版**不做**（用户明确不要放大），实测记录见 CHANGELOG v1.18.21。
 
     /**
      * 让相机把 RAW 也放进列表（官方 App 也是先开这个才看得到 RAW）。
@@ -864,4 +931,3 @@ class G9Client(
         written
     }
 }
-

@@ -161,7 +161,17 @@ class MainActivity : Activity() {
     private lateinit var lockTrack: View
     private lateinit var lockTarget: ImageView
     private lateinit var moreBtnView: View
-    /** 滑块在槽里的可走行程（px）：槽高 − 上下内边距 − 滑块高，layout 后算一次 */
+    // v1.18.21：MF 档「AF」键的状态（focusmode 只能读，拨杆是物理的）
+    private lateinit var mfAfBtn: TextView
+    // v1.18.22：MF 工具列（AF / 峰值；v1.18.24 删掉原「收放大」键），整列显隐与落位跟 AF 键同一套规则
+    private lateinit var mfTools: android.widget.LinearLayout
+    private lateinit var mfPeakBtn: TextView
+    private lateinit var mfResetBtn: TextView
+    private var focusModeRaw = ""
+    private var lastFocusModeMs = 0L
+    private var mfAfBusy = false
+    /** 峰值当前档位：off / low / high（官方那颗 PEAK 键就是这三档循环） */
+    private var peakingLevel = "off"    /** 滑块在槽里的可走行程（px）：槽高 − 上下内边距 − 滑块高，layout 后算一次 */
     private var lockTravel = 0f
 
     /** 上一次发 touch 对焦的时间（uptimeMillis）。G9 合完一次 AF 前会拒收新命令，用它做冷却 */
@@ -263,6 +273,7 @@ class MainActivity : Activity() {
     private lateinit var logPanel: ScrollView
     private lateinit var logView: TextView
 
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 画面要吃到挖孔那条短边：横屏时左侧挖孔会白占一条 30dp 的黑带，
@@ -299,6 +310,17 @@ class MainActivity : Activity() {
         lockTrack = find(R.id.lockTrack)
         lockTarget = find(R.id.lockTarget)
         moreBtnView = find(R.id.moreBtn)
+        // v1.18.21：MF 档 AF 键。单击 = 让机身合一次焦（camcmd&value=oneshot_af，官方同款）
+        mfAfBtn = find(R.id.mfAfBtn)
+        mfAfBtn.setOnClickListener { mfFireOnce() }
+        // v1.18.24：MF 工具列只剩 AF 与峰值两颗（原「收放大」随点屏不再弹放大窗一并删掉）
+        mfTools = find(R.id.mfTools)
+        mfPeakBtn = find(R.id.mfPeakBtn)
+        mfPeakBtn.setOnClickListener { cyclePeaking() }
+        mfResetBtn = find(R.id.mfResetBtn)
+        mfResetBtn.setOnClickListener { mfResetFocus() }
+        // 峰值档位先按上次这台上设过的显示，连上相机进 MF 时再按回读值纠正
+        peakingLevel = prefs.getString("peaking_level", "off").orEmpty()
         settingsPanel = find(R.id.settingsPanel)
         settingsBtn = find(R.id.settingsBtn)
         settingsClose = find(R.id.settingsClose)
@@ -314,6 +336,7 @@ class MainActivity : Activity() {
             keepAwakeOn = on
             prefs.edit().putBoolean("keep_awake", on).apply()
             applyKeepAwake()
+        syncMfTools()
             log("屏幕常亮：" + if (on) "开（仅取景时生效）" else "关")
         }
         diagEntry = find(R.id.diagEntry)
@@ -372,8 +395,9 @@ class MainActivity : Activity() {
         focusReticle = find(R.id.focusReticle)
 
         // 画面手势（v1.13.0）：单击 = 对焦到该点，双击 = 收起/展开界面栏。
-        // 原来"单击切栏"被点画面对焦占掉，所以切栏挪到双击——双击本来就不容易误触。
-        // 面板开着时单击仍然只收面板（v1.12.5 定的退出路径）；点在黑边上仍按老行为切栏。
+        // v1.18.24：界面栏改为常驻——点画面 = 对焦、点黑边 = 无动作、双击 = 无动作，
+        // 想收起来只有一条路：右下角那颗滑槽锁屏（setLocked 里收栏，解锁再放回来）。
+        // 面板开着时单击仍然只收面板（v1.12.5 定的退出路径）。
         val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             // 必须是 onSingleTapConfirmed 而不是 onSingleTapUp：
             // 后者第一下抬手就触发，双击时会先打一次对焦再切栏（两个动作一起发生）
@@ -384,8 +408,8 @@ class MainActivity : Activity() {
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                // 锁定态双击不解锁：解锁只走右下角那颗锁图标的长按
-                if (!screenLocked) toggleChrome()
+                // v1.18.24：双击不再切换界面栏显隐（用户口径：界面栏常驻，要收起来就滑右下角那颗滑槽锁屏）。
+                // 但仍然吃掉事件——否则双击会穿透成一次对焦。
                 return true
             }
         })
@@ -838,6 +862,17 @@ class MainActivity : Activity() {
                 iv.layoutParams = iv.layoutParams.also { it.height = iconPx; it.width = iconPx }
                 resized = true
             }
+        // v1.18.31：MF 三颗（峰值 / AF / 重设）是同一列的子控件，整列 center_vertical —— AF 居中，
+        // 天然与拍照键同高、就贴在拍照键左边。这里只按缩放系数 k 重算右缘，不做任何纵向位移。
+        if (::mfTools.isInitialized) {
+            val want = dp(14) + btnPx + pxOf(12f)
+            val lp = mfTools.layoutParams as? ViewGroup.MarginLayoutParams
+            if (lp != null && lp.rightMargin != want) {
+                lp.rightMargin = want
+                mfTools.layoutParams = lp
+                resized = true
+            }
+        }
         }
         if (resized) {
             root.post { alignCornerButtons() }
@@ -1089,6 +1124,7 @@ class MainActivity : Activity() {
         }
         for (v in arrayOf<View>(moreBtnView, actionColumn)) apply(v, showKeys, showKeys)
         apply(lockTrack, showSlot, showSlot)
+        syncMfTools()
     }
 
     /** 相机是否就绪 → 只负责改这个事实，然后交给 [syncRightChrome] 一次算完 */
@@ -1098,8 +1134,166 @@ class MainActivity : Activity() {
         applyKeepAwake()
     }
 
+
+    // ================================================== 对焦模式轮询
+
+    // ================================================== MF 档「AF 对焦」键（v1.18.21）
+    //
+    // 需求（用户 2026-12-26）：机身拨杆拨到 MF 时，界面多一颗 AF 键，点一下让机身自己合一次焦
+    // （等价半按快门 AF-ON），合完仍留在 MF。**不要放大窗**。
+    //
+    // 协议取证（不是猜的）：官方 Image App 1.10.26 连 G9，点它右下角那颗 [AF] 键，
+    // logcat 只有一条 `mode=camcmd&value=oneshot_af`，真机回 ok；同状态下 pushaf 回 err_critical。
+    // 之前做成放大辅助、以及拿 pushaf 三级兜底，都是错的，v1.18.21 已按官方实测改掉。
+
+    private fun isMfMode() = focusModeRaw == "mf"
+
+    /** 显隐只由这一个函数算：已连接 && 界面栏展开 && 未锁屏 && 机身 focusmode=mf */
+    private fun syncMfTools() {
+        if (!::mfTools.isInitialized) return
+        val show = camReady && chromeOn && !screenLocked && isMfMode()
+        mfAfBtn.text = if (mfAfBusy) "…" else "AF"
+        mfPeakBtn.text = "峰值 " + when (peakingLevel) {
+            "low" -> "L"
+            "high" -> "H"
+            else -> "OFF"
+        }
+        // v1.18.31：三颗同在 mfTools 一列里，显隐只由父列控制
+        if (show == (mfTools.visibility == View.VISIBLE)) return
+        mfTools.animate().cancel()
+        if (show) {
+            mfTools.visibility = View.VISIBLE
+            mfTools.alpha = 0f
+            mfTools.animate().alpha(1f).setDuration(CHROME_FADE_MS).start()
+        } else {
+            mfTools.animate().alpha(0f).setDuration(CHROME_FADE_MS).withEndAction {
+                if (!(camReady && chromeOn && !screenLocked && isMfMode())) {
+                    mfTools.visibility = View.INVISIBLE
+                    mfTools.alpha = 1f
+                }
+            }.start()
+        }
+    }
+
     /**
-     * 取景常亮的**唯一入口**（v1.18.20）。
+     * 峰值三档：官方那颗 PEAK 键的实录 = `setsetting&type=peaking&value=off|low|high`，
+     * 点一次循环 OFF → L → H → OFF（2026-12-26 真机连点三次逐条核对过）。
+     */
+    private fun cyclePeaking() {
+        if (!canOperate()) { showFlash("未连接相机", true); return }
+        val next = when (peakingLevel) {
+            "off" -> "low"
+            "low" -> "high"
+            else -> "off"
+        }
+        scope.launch {
+            val r = runCatching { client.setPeaking(next) }.getOrNull().orEmpty()
+            val okRes = r.contains("<result>ok</result>")
+            Log.i("G9Remote", "峰值[peaking=$next] -> " + oneLine(r))
+            log("峰值[peaking=$next] -> " + oneLine(r))
+            if (okRes) {
+                peakingLevel = next
+                prefs.edit().putString("peaking_level", next).apply()
+                syncMfTools()
+                showFlash("峰值 " + next.uppercase(), false)
+            } else {
+                showFlash("相机拒绝了峰值切换", true)
+            }
+        }
+    }
+
+    /**
+     * MF「重设」—— 官方那颗「重设」键的等价物（2026-12-26 logcat 实录）：
+     *   `camctrl&type=focus&value=wide-normal`（官方点完跟一条 `getstate` 刷界面）
+     * 单独发这条只把机身对焦位置复位，画面上的框不会自己跳回中心（真机逐帧比过），
+     * 所以这里再补一次 touch_trace 把框移到画面中心（对焦有效区中点 500/500），
+     * 让机身框与本地框一起回中，用户看到的才和官方那颗键一样。
+     */
+    private fun mfResetFocus() {
+        if (!canOperate()) { showFlash("未连接相机", true); return }
+        focusJob?.cancel()
+        val c = (MF_AF_MIN + MF_AF_MAX) / 2
+        focusJob = scope.launch {
+            val r = runCatching { client.focusWideNormal() }.getOrNull().orEmpty()
+            delay(60)
+            val a = runCatching { client.touchTrace("start", c, c) }.getOrNull().orEmpty()
+            delay(40)
+            val b = runCatching { client.touchTrace("continue", c, c) }.getOrNull().orEmpty()
+            delay(40)
+            val d = runCatching { client.touchTrace("stop", c, c) }.getOrNull().orEmpty()
+            // 本地框跟着回中
+            val bmp = (preview.drawable as? BitmapDrawable)?.bitmap
+            val rect = if (bmp != null) stageRect(bmp.width, bmp.height) else null
+            if (rect != null) {
+                showFocusReticle(
+                    rect.left + rect.width() * c / 1000f,
+                    rect.top + rect.height() * c / 1000f
+                )
+                reticleJob?.cancel()
+                reticleJob = scope.launch { delay(700); hideFocusReticle() }
+            }
+            // camctrl 类命令回的是纯文本 `ok,348,1024`（不是 XML），判据不能用 <result>ok</result>
+            val okRes = r.trim().startsWith("ok")
+            val msg = "MF 重设[focus wide-normal] -> " + oneLine(r) +
+                " / 移框回中($c/$c) start -> " + oneLine(a) +
+                " / continue -> " + oneLine(b) + " / stop -> " + oneLine(d)
+            Log.i("G9Remote", msg)
+            log(msg)
+            showFlash(if (okRes) "对焦点已复位到中心" else "机身拒绝了这次重设", !okRes)
+        }
+    }
+
+    /** 点一下：发 oneshot_af 让机身合一次焦；被拒就明说被拒，不假装成功 */
+    private fun mfFireOnce() {
+        if (!::mfAfBtn.isInitialized) return
+        if (!canOperate()) { showFlash("未连接相机", true); return }
+        if (mfAfBusy) { log("MF 对焦：上一轮还没回来，忽略这次点击"); return }
+        mfAfBusy = true
+        syncMfTools()
+        scope.launch {
+            val r = runCatching { client.oneshotAf() }.getOrNull().orEmpty()
+            val okRes = r.contains("<result>ok</result>")
+            Log.i("G9Remote", "MF 对焦[oneshot_af] -> " + oneLine(r))
+            log("MF 对焦[oneshot_af] -> " + oneLine(r))
+            if (okRes) showFlash("机身对焦中", false) else showFlash("机身拒绝了这次对焦", true)
+            delay(600)
+            mfAfBusy = false
+            syncMfTools()
+        }
+    }
+
+    /** 只读对焦模式：2 秒一次，跟得住手上拨杆，又不给相机 HTTP 栈添负担 */
+    private suspend fun pollFocusMode() {
+        val now = System.currentTimeMillis()
+        if (now - lastFocusModeMs <= 2000) return
+        lastFocusModeMs = now
+        val raw = runCatching { client.getSetting("focusmode") }.getOrNull().orEmpty()
+        val fm = attrField(raw, "focusmode", "value")
+        if (fm.isEmpty() || fm == focusModeRaw) return
+        focusModeRaw = fm
+        if (fm == "mf") {
+            // 机身可能还留着上次触摸的 MF 辅助放大窗：进 MF 时按官方「退出」键的原命令收一次
+            scope.launch {
+                val r = runCatching { client.mfAssistOff() }.getOrNull().orEmpty()
+                Log.i("G9Remote", "MF 放大窗收回[asst_disp off] -> " + oneLine(r))
+            }
+            // 峰值档位可能是上次这台 App 设的，也可能在机身上被改过：进 MF 时回读一次，键上显示真值
+            scope.launch {
+                val raw = runCatching { client.getSetting("peaking") }.getOrNull().orEmpty()
+                val lv = attrField(raw, "peaking", "value")
+                Log.i("G9Remote", "峰值回读 -> " + oneLine(raw))
+                if (lv == "off" || lv == "low" || lv == "high") {
+                    peakingLevel = lv
+                    prefs.edit().putString("peaking_level", lv).apply()
+                    syncMfTools()
+                }
+            }
+        }
+        log("对焦模式 = $fm")
+        syncMfTools()
+    }
+
+    /**
      *
      * 生效条件 = 开关 && camReady：只在真有画面在推的时候顶住系统息屏。
      * 断开、只剩「未连接」遮罩时清掉标志，让它按系统设置正常熄灭——原来在 onCreate
@@ -1377,8 +1571,6 @@ class MainActivity : Activity() {
         // 档位直读：curmenu 的 recmode 项带当前值（v1.12.12 实测）。
         // 走 cam.cgi，不碰 50001 文件端口，所以**不会**像读 EXIF 那样把推流打断。
         runCatching { readCurMenuMode() }
-        startPreview()
-        // 上电归一：上次使用若把相机留在 AF/AE 锁（半按态）里，画面会偏暗、对焦不动。
         // 连接成功先无条件解一次锁，让每次进来都是干净状态。
         runCatching { client.afAeLock(false) }
         afAeLatched = false
@@ -1441,6 +1633,8 @@ class MainActivity : Activity() {
             lastCurMenuMs = now
             runCatching { readCurMenuMode() }
         }
+        // v1.18.21：对焦模式只读（写 focusmode 回 ok 但读回不变，档位被物理拨杆压着）
+        runCatching { pollFocusMode() }
         render()
     }
 
@@ -2234,7 +2428,8 @@ class MainActivity : Activity() {
         val bmp = (preview.drawable as? BitmapDrawable)?.bitmap
         val rect = if (bmp != null) stageRect(bmp.width, bmp.height) else null
         if (rect == null || !rect.contains(vx, vy)) {
-            toggleChrome()
+            // v1.18.24：点黑边不再切界面栏（用户口径：界面栏常驻，收起只走右下角滑槽锁屏）。
+            // 面板开着的情况在上面已经 closePanels 处理过，这里什么都不用做。
             return
         }
         tapFocus(vx, vy, rect)
@@ -2260,6 +2455,40 @@ class MainActivity : Activity() {
         lastFocusAt = now
         val nx = (((vx - rect.left) / rect.width()) * 1000f).roundToInt().coerceIn(0, 1000)
         val ny = (((vy - rect.top) / rect.height()) * 1000f).roundToInt().coerceIn(0, 1000)
+        // v1.18.23：MF 档点屏改成官方完整序列 start → continue → stop，再补一次 oneshot_af。
+        // 上一版只发 start + stop，机身一律回 ok 却毫无反应（用户实测"不放大、相机也没反应"）——
+        // 用 curl 直连对照确认：`continue` 才是真正把坐标送进机身的那个，漏了它 start/stop 等于空转。
+        // 移完框再发 oneshot_af，机身就按框位置单次合焦（真机对照：框移前景 → 前景实、背景虚；
+        // 框移背景 → 背景实、前景虚），全程不弹、不放大。
+        //
+        // 坐标：机身对焦有效区实测只收归一 x,y ∈ [296,703]（4:3 画幅内嵌的那一块），
+        // 越界会被机身钳住。所以本地先钳位再画框，保证"看到的框 = 机身真实框"，不会一个在东一个在西。
+        // 这条不做 af_ae_lock：机身已经在 MF（物理拨杆定的档），半按锁没有意义。
+        if (isMfMode()) {
+            val cx = nx.coerceIn(MF_AF_MIN, MF_AF_MAX)
+            val cy = ny.coerceIn(MF_AF_MIN, MF_AF_MAX)
+            showFocusReticle(rect.left + rect.width() * cx / 1000f, rect.top + rect.height() * cy / 1000f)
+            focusJob = scope.launch {
+                val a = runCatching { client.touchTrace("start", cx, cy) }.getOrNull().orEmpty()
+                delay(40)
+                val b = runCatching { client.touchTrace("continue", cx, cy) }.getOrNull().orEmpty()
+                delay(40)
+                val c = runCatching { client.touchTrace("stop", cx, cy) }.getOrNull().orEmpty()
+                delay(120)
+                val d = runCatching { client.oneshotAf() }.getOrNull().orEmpty()
+                val okAf = d.contains("<result>ok</result>")
+                // v1.18.25：合焦成功就把框点亮成绿（与 AF 档 markFocusLocked 同一套确认：绿框 + 轻震 + 400ms 淡出），
+                // 否则 MF 档点屏只有白框、看不出机身到底合没合上。
+                if (okAf) markFocusLocked()
+                val msg = "MF 移框+对焦[touch_trace] ($cx/$cy) start -> " + oneLine(a) +
+                    " / continue -> " + oneLine(b) + " / stop -> " + oneLine(c) +
+                    " / oneshot_af -> " + oneLine(d)
+                Log.i("G9Remote", msg)
+                log(msg)
+                showFlash(if (okAf) "已移框并单次合焦" else "已移框，机身拒绝合焦", !okAf)
+            }
+            return
+        }
         showFocusReticle(vx, vy)
         focusAndLock(nx, ny)
     }
@@ -2318,6 +2547,13 @@ class MainActivity : Activity() {
             return false
         }
         afAeLatched = true
+        // MF 档点按也会让机身弹 MF 辅助放大窗：锁上焦后补一次收回（官方「退出」键的原命令）
+        if (isMfMode()) {
+            scope.launch {
+                val moff = runCatching { client.mfAssistOff() }.getOrNull().orEmpty()
+                Log.i("G9Remote", "MF 档锁焦后收放大[asst_disp off] -> " + oneLine(moff))
+            }
+        }
         markFocusLocked()
         update(screen.phase)
         return true
@@ -2984,6 +3220,14 @@ class MainActivity : Activity() {
         /** 一次 AF 大约 1~2s，但只挡"手抖连点"这一层，所以取 500ms */
         private const val FOCUS_COOLDOWN_MS = 500L
 
+        /**
+         * MF 档 touch_trace 的对焦有效区（归一坐标，实测 G9 fw3.00 / 4:3）。
+         * 机身只在这段区间里挪 AF 框：发 200 回 296，发 900/999/1000 回 703，x 与 y 边界一致。
+         * 本地点击先钳到这里，避免"屏幕上的框"和"机身的框"错位。
+         */
+        private const val MF_AF_MIN = 296
+        private const val MF_AF_MAX = 703
+
         /** touch 之后等这么久再切 MF 冻焦点。太短会打断合焦过程，焦点停在中途更糟 */
         private const val FOCUS_SETTLE_MS = 900L
 
@@ -3030,4 +3274,3 @@ class MainActivity : Activity() {
         private const val REPO_URL = "https://github.com/PigHoush/g9-remote"
     }
 }
-

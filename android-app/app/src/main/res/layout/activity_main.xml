@@ -380,6 +380,80 @@
             android:src="@drawable/ic_gear" />
     </LinearLayout>
 
+    <!-- ================= MF 档「AF 对焦」键（v1.18.21） =================
+         机身对焦拨杆在 MF 时出现；点一下 = 发 camcmd&value=oneshot_af，让**机身自己**合一次焦
+         （等价半按快门 AF-ON），合完仍留在 MF。不放任何放大窗，不做放大界面。
+         出现条件 = 已连接 && 界面栏展开 && 未锁屏 && 机身 focusmode=mf（这个只能读，拨杆是物理的）。
+         位置：贴右侧操作列里**拍照键的左边**（右缘 = 拍照键左缘 − 12dp），竖向与拍照键同高；
+         落位由 MainActivity.alignCornerButtons() 每轮按 k 重算 rightMargin，不写死。 -->
+    <!-- v1.18.31：三颗回到**同一列**（用户定稿口径：峰值在上、AF 居中、重设在下）。
+         列整体 center_vertical，所以中间那颗 AF 天然与拍照键同高、就贴在拍照键左边；
+         不做任何 translationY 补位——位置由列顺序决定，改顺序即可，不需要额外算法。 -->
+    <LinearLayout
+        android:id="@+id/mfTools"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="end|center_vertical"
+        android:layout_marginEnd="82dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/mfPeakBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="0dp"
+            android:background="@drawable/bg_chip"
+            android:clickable="true"
+            android:contentDescription="峰值对焦档位"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:text="峰值 OFF"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/mfAfBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_chip"
+            android:clickable="true"
+            android:contentDescription="MF 档单次自动对焦"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="AF"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/mfResetBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_chip"
+            android:clickable="true"
+            android:contentDescription="对焦点复位到画面中心"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:text="重设"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+    </LinearLayout>
+
     <!-- v1.16.1：底栏（只有 AF 键）整块删除 —— 点画面对焦已经等效于半按快门后锁焦 -->
 
     <!-- ================= 右侧竖排操作列：录制 / 拍照 / 相册 =================

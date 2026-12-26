@@ -12,8 +12,8 @@ android {
         minSdk 22
         targetSdk 33
         // 版本纪元：1.x = 现行产品线（协议层保留、应用层重写后的基线）
-        versionCode 81
-        versionName "1.18.31"
+        versionCode 83
+        versionName "1.18.33"
     }
 
     buildTypes {

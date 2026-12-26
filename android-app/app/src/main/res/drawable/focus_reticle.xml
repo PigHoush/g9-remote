@@ -1,13 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  点画面对焦的确认框。只陈述"点到了这里"，不冒充"已合焦"——
-  合焦与否相机不回报，App 不编。
+  v1.18.32：对焦框改官方 Image App 那种「四角括号」——只画四个角，中间不封口。
+  只陈述"点到了这里"，不冒充"已合焦"——合焦与否相机不回报，App 不编。
+  与官方一致：框点一次留在画面上，直到下一次点屏把它挪走。
 -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <stroke
-        android:width="1.5dp"
-        android:color="#F2FFFFFF" />
-    <solid android:color="#14FFFFFF" />
-    <corners android:radius="2dp" />
-</shape>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="74dp"
+    android:height="74dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <path
+        android:pathData="M3,32 L3,3 L32,3  M68,3 L97,3 L97,32  M97,68 L97,97 L68,97  M32,97 L3,97 L3,68"
+        android:strokeColor="#F2FFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="square"
+        android:fillColor="#00000000" />
+</vector>

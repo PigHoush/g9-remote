@@ -1152,7 +1152,9 @@ class MainActivity : Activity() {
     private fun syncMfTools() {
         if (!::mfTools.isInitialized) return
         val show = camReady && chromeOn && !screenLocked && isMfMode()
-        mfAfBtn.text = if (mfAfBusy) "…" else "AF"
+        // v1.18.33：三颗改用官方原厂图标（图里自带 PEAK OFF/L/H、AF、重设字样），
+        // 档位靠切图表达，不再拼字符串；忙碌时只压 alpha，不换字。
+        mfAfBtn.alpha = if (mfAfBusy) 0.45f else 1f
         mfPeakBtn.text = "峰值 " + when (peakingLevel) {
             "low" -> "L"
             "high" -> "H"
@@ -1221,7 +1223,7 @@ class MainActivity : Activity() {
             val b = runCatching { client.touchTrace("continue", c, c) }.getOrNull().orEmpty()
             delay(40)
             val d = runCatching { client.touchTrace("stop", c, c) }.getOrNull().orEmpty()
-            // 本地框跟着回中
+            // 本地框跟着回中，并像点屏后一样常驻（v1.18.32：框不再自己淡出）
             val bmp = (preview.drawable as? BitmapDrawable)?.bitmap
             val rect = if (bmp != null) stageRect(bmp.width, bmp.height) else null
             if (rect != null) {
@@ -1229,8 +1231,6 @@ class MainActivity : Activity() {
                     rect.left + rect.width() * c / 1000f,
                     rect.top + rect.height() * c / 1000f
                 )
-                reticleJob?.cancel()
-                reticleJob = scope.launch { delay(700); hideFocusReticle() }
             }
             // camctrl 类命令回的是纯文本 `ok,348,1024`（不是 XML），判据不能用 <result>ok</result>
             val okRes = r.trim().startsWith("ok")
@@ -2637,7 +2637,12 @@ class MainActivity : Activity() {
         focusReticle.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
     }
 
-    /** 锁焦成功：框换绿描边 + 一次轻震动 + 停 400ms 再淡出（"可以按快门了"的确认） */
+    /**
+     * 锁焦成功：框换绿描边 + 一次轻震动，然后**留在画面上**（v1.18.32）。
+     *
+     * 官方 Image App 合焦后绿框一直挂着，直到下一次点屏把它挪走；框只亮 400ms 就淡出，
+     * 视觉上等于"没有对焦框"，所以这里不再自己收框，收框只由下一次点屏或 [hideFocusReticle] 负责。
+     */
     private fun markFocusLocked() {
         focusReticle.setBackgroundResource(R.drawable.focus_reticle_locked)
         focusReticle.animate().cancel()
@@ -2647,11 +2652,9 @@ class MainActivity : Activity() {
         focusReticle.scaleY = 1.12f
         focusReticle.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
         buzz(18L, 90)
+        // v1.18.32：取消 4s 兜底并保持常驻——绿框要一直看得见，挪框交给下一次点屏
         reticleJob?.cancel()
-        reticleJob = scope.launch {
-            delay(400)
-            hideFocusReticle()
-        }
+        reticleJob = null
     }
 
     /** 框淡出并归位 GONE */

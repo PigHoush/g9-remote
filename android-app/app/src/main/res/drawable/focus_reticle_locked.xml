@@ -1,14 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  v1.16.1：锁焦成功的确认框。
-  G9 的 cam.cgi 没有半按，相机也不回报是否真的合上焦；这里只用绿色描边表示
-  "MF 已经把焦点冻住了，现在按快门拍的就是这一版"，不冒充机身那种"AF 已确认"。
+  v1.18.32：锁焦成功的确认框，与白框同一套「四角括号」，只把描边换成绿。
+  G9 的 cam.cgi 不回报是否真的合上焦；绿色只表示"MF 已经把焦点冻住了，
+  现在按快门拍的就是这一版"，不冒充机身那种"AF 已确认"。
 -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <stroke
-        android:width="2dp"
-        android:color="#FF3DDC84" />
-    <solid android:color="#1A3DDC84" />
-    <corners android:radius="3dp" />
-</shape>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="74dp"
+    android:height="74dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <path
+        android:pathData="M3,32 L3,3 L32,3  M68,3 L97,3 L97,32  M97,68 L97,97 L68,97  M32,97 L3,97 L3,68"
+        android:strokeColor="#FF3DDC84"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="square"
+        android:fillColor="#00000000" />
+</vector>

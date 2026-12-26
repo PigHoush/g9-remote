@@ -89,6 +89,53 @@
         </LinearLayout>
     </FrameLayout>
 
+    <!-- 异常遮罩：整块盖住取景，标题说「现在怎么了」，下面一句「你该怎么办」。
+         v1.18.20 层级修正：本块必须排在 stage 之后、顶栏之前——
+         排在 settingsPanel/gearPanel 之后时会连齿轮一起压住，未连接时齿轮点不开 App 设置。 -->
+    <LinearLayout
+        android:id="@+id/mask"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#E6000000"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingStart="40dp"
+        android:paddingEnd="40dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/maskTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="0.04"
+            android:text="未连接"
+            android:textColor="@color/text_primary"
+            android:textSize="21sp" />
+
+        <TextView
+            android:id="@+id/maskHint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:lineSpacingExtra="4dp"
+            android:text=""
+            android:textColor="@color/text_secondary"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/maskDetail"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:text=""
+            android:textColor="@color/text_tertiary"
+            android:textIsSelectable="true"
+            android:textSize="11sp" />
+    </LinearLayout>
+
     <!-- ================= 顶栏：浮在画面顶部，不占高度 ================= -->
     <LinearLayout
         android:id="@+id/topBar"
@@ -661,6 +708,44 @@
             android:layout_marginTop="14dp"
             android:background="@color/stroke" />
 
+        <!-- 取景时常亮（v1.18.20）：开关 && camReady 才顶住系统息屏。
+             断开、只剩遮罩时照常按系统设置熄灭，不为挂着的面板白耗电。 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="取景时常亮"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <Switch
+                android:id="@+id/keepAwakeSwitch"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:trackTint="@color/stroke"
+                android:trackTintMode="src_in"
+                android:thumbTint="@color/accent" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="只在连着相机、正在取景时不自动灭屏。退到后台或断开后，照系统设置正常熄灭；不动系统息屏时间，按电源键仍可关屏。"
+            android:textColor="@color/text_tertiary"
+            android:textSize="10sp" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -761,51 +846,6 @@
             android:text="更多参数 ▸"
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
-    </LinearLayout>
-
-    <!-- 异常遮罩：整块盖住，标题说「现在怎么了」，下面一句「你该怎么办」 -->
-    <LinearLayout
-        android:id="@+id/mask"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="#E6000000"
-        android:gravity="center"
-        android:orientation="vertical"
-        android:paddingStart="40dp"
-        android:paddingEnd="40dp"
-        android:visibility="gone">
-
-        <TextView
-            android:id="@+id/maskTitle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:fontFamily="sans-serif-medium"
-            android:letterSpacing="0.04"
-            android:text="未连接"
-            android:textColor="@color/text_primary"
-            android:textSize="21sp" />
-
-        <TextView
-            android:id="@+id/maskHint"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:gravity="center"
-            android:lineSpacingExtra="4dp"
-            android:text=""
-            android:textColor="@color/text_secondary"
-            android:textSize="14sp" />
-
-        <TextView
-            android:id="@+id/maskDetail"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:gravity="center"
-            android:text=""
-            android:textColor="@color/text_tertiary"
-            android:textIsSelectable="true"
-            android:textSize="11sp" />
     </LinearLayout>
 
     <!-- 短回执：成功提示三秒淡出，命令被拒五秒，绝不常驻 -->

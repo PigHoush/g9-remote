@@ -32,6 +32,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -186,6 +187,11 @@ class MainActivity : Activity() {
     private var lastColExtra = 0f
     /** 相机是否已就绪（Phase.READY）；参数键/锁槽/三颗键只在就绪后才许出现 */
     private var camReady = false
+    /** v1.18.20：取景常亮开关（默认开）。生效条件 = 本开关 && camReady，
+     *  断开/只剩遮罩时不常亮，省电；也解决 CrystalSky 自己睡了叫不醒的老问题 */
+    private var keepAwakeOn = true
+    /** 上一次真正落到 window 上的常亮状态，只在翻转时打一条日志，别刷屏 */
+    private var lastKeepAwakeApplied: Boolean? = null
     /** 五件套一起淡入淡出的时长（ms）——一个常数，三棵子树共用，不许各自写数 */
     private val CHROME_FADE_MS = 160L
 
@@ -240,6 +246,8 @@ class MainActivity : Activity() {
     private lateinit var scaleValue: TextView
     private lateinit var scaleMaxLabel: TextView
     private lateinit var scaleAuto: View
+    /** v1.18.20：设置面板里的「取景时常亮」开关 */
+    private lateinit var keepAwakeSwitch: Switch
     private lateinit var diagEntry: View
     private lateinit var settingsVer: TextView
     /** v1.18.17：设置面板底部那行开源地址（可点，跳到仓库） */
@@ -270,7 +278,8 @@ class MainActivity : Activity() {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // v1.18.20：常亮不再在 onCreate 无条件打开——那样"没连接、只剩遮罩"时也一直亮屏。
+        // 现在唯一入口是 applyKeepAwake()，条件 = 开关（默认开）&& camReady。
         // 让窗口能铺到挖孔/系统栏所在的那条边上，否则 root 从挖孔右侧起算，
         // 4:3 画面在剩余区域居中 → 视觉上偏右（实测左黑边 495 / 右 405）。
         window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
@@ -297,6 +306,16 @@ class MainActivity : Activity() {
         scaleValue = find(R.id.scaleValue)
         scaleMaxLabel = find(R.id.scaleMaxLabel)
         scaleAuto = find(R.id.scaleAuto)
+        // v1.18.20：取景常亮开关。默认开——CrystalSky 那种"自己睡了、keyevent 叫不醒"的坑代价太大
+        keepAwakeSwitch = find(R.id.keepAwakeSwitch)
+        keepAwakeOn = prefs.getBoolean("keep_awake", true)
+        keepAwakeSwitch.isChecked = keepAwakeOn
+        keepAwakeSwitch.setOnCheckedChangeListener { _, on ->
+            keepAwakeOn = on
+            prefs.edit().putBoolean("keep_awake", on).apply()
+            applyKeepAwake()
+            log("屏幕常亮：" + if (on) "开（仅取景时生效）" else "关")
+        }
         diagEntry = find(R.id.diagEntry)
         settingsVer = find(R.id.settingsVer)
         // v1.18.17：设置面板底部加一行「开源地址 + 作者」，地址可点，跳到 GitHub 仓库
@@ -470,6 +489,7 @@ class MainActivity : Activity() {
             settingsPanel.visibility = View.GONE
             fpsChip.visibility = if (open) View.VISIBLE else View.GONE
             cardChip.visibility = if (open) View.VISIBLE else View.GONE
+            syncMaskText()
             if (open) openGear()
         }
 
@@ -484,11 +504,16 @@ class MainActivity : Activity() {
             } else {
                 settingsPanel.visibility = View.GONE
             }
+            syncMaskText()
         }
-        settingsClose.setOnClickListener { settingsPanel.visibility = View.GONE }
+        settingsClose.setOnClickListener {
+            settingsPanel.visibility = View.GONE
+            syncMaskText()
+        }
         diagEntry.setOnClickListener {
             settingsPanel.visibility = View.GONE
             diagPanel.visibility = View.VISIBLE
+            syncMaskText()
         }
         // 界面缩放滑条：80%~140%，步进 5%。拖动即时生效（只改右侧那组按钮的 dp），松手落盘。
         // 不用"小/中/大"几档按钮：监看屏上手忙时按不准，也看不出按到了哪一档。
@@ -635,6 +660,21 @@ class MainActivity : Activity() {
         if (::diagPanel.isInitialized) diagPanel.visibility = View.GONE
         if (::fpsChip.isInitialized) fpsChip.visibility = View.GONE
         if (::cardChip.isInitialized) cardChip.visibility = View.GONE
+        syncMaskText()
+    }
+
+    /**
+     * 未连接遮罩上的说明文字：有面板开着时先藏起来（v1.18.20）。
+     *
+     * 遮罩挪到面板下层后，面板那块是半透明深色底，「未连接」几行字会透上来显脏。
+     * 只藏文字、整块深色底照留——该挡取景面的还挡着，只是不往面板上透影。
+     */
+    private fun syncMaskText() {
+        if (!::maskTitle.isInitialized) return
+        val v = if (panelsOpen()) View.INVISIBLE else View.VISIBLE
+        maskTitle.visibility = v
+        maskHint.visibility = v
+        maskDetail.visibility = v
     }
 
     /**
@@ -1055,6 +1095,28 @@ class MainActivity : Activity() {
     private fun syncActionChrome(reveal: Boolean) {
         camReady = reveal
         syncRightChrome()
+        applyKeepAwake()
+    }
+
+    /**
+     * 取景常亮的**唯一入口**（v1.18.20）。
+     *
+     * 生效条件 = 开关 && camReady：只在真有画面在推的时候顶住系统息屏。
+     * 断开、只剩「未连接」遮罩时清掉标志，让它按系统设置正常熄灭——原来在 onCreate
+     * 无条件 addFlags，是"没连接也一直亮着"、"CrystalSky 待机后 keyevent 叫不醒"的根。
+     *
+     * 只动本 Activity 的 Window 标志：不改系统息屏时间、不拦电源键、退到后台随生命周期失效。
+     */
+    private fun applyKeepAwake() {
+        val want = keepAwakeOn && camReady
+        if (lastKeepAwakeApplied == want) return
+        lastKeepAwakeApplied = want
+        if (want) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        log("屏幕常亮：" + (if (want) "已生效（取景中）" else "已放开（未取景）"))
     }
 
     /** 收起界面栏 / 锁屏时走同一条路（顶栏那边有自己的 slide，这里只管右侧五件套） */
@@ -1178,6 +1240,8 @@ class MainActivity : Activity() {
             maskTitle.text = title
             maskHint.text = hint
             maskDetail.text = ""
+            // 面板正开着时别让说明字透到面板上（v1.18.20）
+            syncMaskText()
         } else {
             mask.visibility = View.GONE
         }
@@ -2558,6 +2622,7 @@ class MainActivity : Activity() {
             fpsChip.visibility = View.GONE
             cardChip.visibility = View.GONE
             moreOpen = false
+            syncMaskText()
         }
         log(if (chromeOn) "展开界面栏" else "收起界面栏（双击画面恢复）")
         // 五件套与顶栏同一个时长一起淡入淡出（force：chromeOn 刚翻过，缓存必须重算）
